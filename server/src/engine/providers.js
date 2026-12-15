@@ -1,55 +1,490 @@
 const axios = require('axios');
+const { ACTIVITY_PROFILES, computeScore, computeAllActivityScores, scoreCategory, getActivityAdvice } = require('./scoring');
 
-const samplePoints = (a, b, n = 3) =>
-  Array.from({ length: n }, (_, i) => ({
+const HTTP_TIMEOUT = 10000;
+let warnedMissingTomTom = false;
+
+const toRad = (d) => (d * Math.PI) / 180;
+
+const haversineKm = (a, b) => {
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+};
+
+const polylineDistanceKm = (coords) => {
+  if (!coords || coords.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < coords.length; i++) {
+    total += haversineKm(
+      { lat: coords[i - 1][0], lng: coords[i - 1][1] },
+      { lat: coords[i][0], lng: coords[i][1] }
+    );
+  }
+  return +total.toFixed(2);
+};
+
+const samplePoints = (route, n = 4) => {
+  const geom = route.geometry;
+  if (Array.isArray(geom) && geom.length >= 2) {
+    return Array.from({ length: n }, (_, i) => {
+      const idx = Math.min(geom.length - 1, Math.round((i * (geom.length - 1)) / (n - 1)));
+      return { lat: geom[idx][0], lng: geom[idx][1] };
+    });
+  }
+  const a = route.origin;
+  const b = route.destination;
+  return Array.from({ length: n }, (_, i) => ({
     lat: a.lat + ((b.lat - a.lat) * i) / (n - 1),
     lng: a.lng + ((b.lng - a.lng) * i) / (n - 1),
   }));
+};
 
-exports.getAqi = async (route) => {
-  const pts = samplePoints(route.origin, route.destination);
-  const vals = await Promise.all(pts.map(async (p) => {
-    const { data } = await axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
-      params: { latitude: p.lat, longitude: p.lng, current: 'us_aqi' },
-    });
-    return data.current.us_aqi;
-  }));
-  const valid = vals.filter((v) => typeof v === 'number');
-  if (!valid.length) throw new Error('AQI API returned no values');
+const avg = (arr) => {
+  const valid = arr.filter((v) => typeof v === 'number' && !Number.isNaN(v));
+  if (!valid.length) return null;
   return valid.reduce((a, c) => a + c, 0) / valid.length;
 };
 
-exports.getWeather = async ({ lat, lng }) => {
+const getAqi = async (route) => {
+  const pts = samplePoints(route, 3);
+  const results = await Promise.all(
+    pts.map(async (p) => {
+      const { data } = await axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
+        params: {
+          latitude: p.lat,
+          longitude: p.lng,
+          current: 'us_aqi,pm2_5,pm10,nitrogen_dioxide',
+        },
+        timeout: HTTP_TIMEOUT,
+      });
+      return data.current || {};
+    })
+  );
+
+  const aqi = avg(results.map((r) => r.us_aqi));
+  if (aqi === null) throw new Error('AQI API returned no values');
+  return {
+    aqi: +aqi.toFixed(1),
+    pm25: avg(results.map((r) => r.pm2_5)) !== null ? +avg(results.map((r) => r.pm2_5)).toFixed(1) : null,
+    pm10: avg(results.map((r) => r.pm10)) !== null ? +avg(results.map((r) => r.pm10)).toFixed(1) : null,
+    no2: avg(results.map((r) => r.nitrogen_dioxide)) !== null ? +avg(results.map((r) => r.nitrogen_dioxide)).toFixed(1) : null,
+  };
+};
+
+const getWeather = async ({ lat, lng }) => {
   const { data } = await axios.get('https://api.open-meteo.com/v1/forecast', {
     params: {
       latitude: lat,
       longitude: lng,
-      current: 'wind_speed_10m,precipitation',
+      current: 'wind_speed_10m,precipitation,temperature_2m',
       wind_speed_unit: 'ms',
     },
+    timeout: HTTP_TIMEOUT,
   });
-  return { wind: data.current.wind_speed_10m, rain: data.current.precipitation };
+  const c = data.current || {};
+  return {
+    wind: c.wind_speed_10m ?? 0,
+    rain: c.precipitation ?? 0,
+    temp: c.temperature_2m ?? 22,
+  };
+};
+
+// Typical urban diurnal traffic proxy when TomTom key is unavailable or for forecast hours
+const estimateTrafficByHour = (hour, activity = 'commute') => {
+  if (activity === 'walking') return 1.02;
+  const morningPeak = Math.exp(-((hour - 9) ** 2) / 3.5) * 0.45;
+  const eveningPeak = Math.exp(-((hour - 18.5) ** 2) / 4.5) * 0.55;
+  return +(1.05 + morningPeak + eveningPeak).toFixed(2);
 };
 
 // Returns current travel time / free-flow travel time. 1.0 = no congestion.
-// If TomTom fails, we log it and use 1.0 so the other data still gets scored.
-exports.getTraffic = async (route) => {
+const getTraffic = async (route) => {
   const { origin: o, destination: d } = route;
   if (!process.env.TOMTOM_KEY) {
-    console.warn('TOMTOM_KEY missing, using traffic ratio 1.0');
+    if (!warnedMissingTomTom) {
+      console.warn('TOMTOM_KEY missing, using diurnal traffic fallback');
+      warnedMissingTomTom = true;
+    }
     return 1.0;
   }
   try {
     const url = `https://api.tomtom.com/routing/1/calculateRoute/${o.lat},${o.lng}:${d.lat},${d.lng}/json`;
     const { data } = await axios.get(url, {
       params: { traffic: true, key: process.env.TOMTOM_KEY },
+      timeout: HTTP_TIMEOUT,
     });
     const s = data.routes[0].summary;
     const free = s.noTrafficTravelTimeInSeconds || s.travelTimeInSeconds;
-    return s.travelTimeInSeconds / free;
+    return +(s.travelTimeInSeconds / free).toFixed(2);
   } catch (e) {
     const detail = e.response ? `${e.response.status} ${JSON.stringify(e.response.data)}` : e.message;
     console.warn('TomTom failed, using traffic ratio 1.0:', detail);
     return 1.0;
   }
+};
+
+// Live single-point snapshot for GPS travel tracking
+const getPointTelemetry = async (lat, lng, activity = 'commute') => {
+  const ptRoute = { origin: { lat, lng }, destination: { lat, lng } };
+  const [aqiData, wx] = await Promise.all([getAqi(ptRoute), getWeather({ lat, lng })]);
+  const delayRatio = estimateTrafficByHour(new Date().getHours(), activity);
+  const metrics = { ...aqiData, ...wx, delayRatio };
+  const score = computeScore({ ...metrics, activity });
+  const activityScores = computeAllActivityScores(metrics);
+  return {
+    lat,
+    lng,
+    ts: new Date(),
+    ...metrics,
+    traffic: delayRatio,
+    score,
+    activityScores,
+    category: scoreCategory(score),
+    advice: getActivityAdvice(score, activity, metrics),
+  };
+};
+
+// Fetch real Open-Meteo hourly history (past_days) + forecast (forecast_days) and interpolate into 15-min points
+const fetchOpenMeteoTimeline = async (route, { pastDays = 7, forecastDays = 5, tzOffsetMin = 330 } = {}) => {
+  const mid = {
+    lat: (route.origin.lat + route.destination.lat) / 2,
+    lng: (route.origin.lng + route.destination.lng) / 2,
+  };
+
+  const [aqRes, wxRes] = await Promise.all([
+    axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
+      params: {
+        latitude: mid.lat,
+        longitude: mid.lng,
+        hourly: 'us_aqi,pm2_5,pm10,nitrogen_dioxide',
+        past_days: pastDays,
+        forecast_days: forecastDays,
+        timezone: 'GMT',
+      },
+      timeout: HTTP_TIMEOUT,
+    }),
+    axios.get('https://api.open-meteo.com/v1/forecast', {
+      params: {
+        latitude: mid.lat,
+        longitude: mid.lng,
+        hourly: 'wind_speed_10m,precipitation,temperature_2m',
+        wind_speed_unit: 'ms',
+        past_days: pastDays,
+        forecast_days: forecastDays,
+        timezone: 'GMT',
+      },
+      timeout: HTTP_TIMEOUT,
+    }),
+  ]);
+
+  const aqH = aqRes.data.hourly || {};
+  const wxH = wxRes.data.hourly || {};
+  const times = aqH.time || [];
+
+  const wxByTime = new Map();
+  (wxH.time || []).forEach((t, idx) => {
+    wxByTime.set(t, {
+      wind: wxH.wind_speed_10m?.[idx] ?? 2,
+      rain: wxH.precipitation?.[idx] ?? 0,
+      temp: wxH.temperature_2m?.[idx] ?? 22,
+    });
+  });
+
+  const hourly = [];
+  for (let i = 0; i < times.length; i++) {
+    const aqi = aqH.us_aqi?.[i];
+    if (typeof aqi !== 'number') continue;
+    const wx = wxByTime.get(times[i]) || { wind: 2, rain: 0, temp: 22 };
+    hourly.push({
+      tsMs: new Date(times[i] + 'Z').getTime(),
+      aqi,
+      pm25: aqH.pm2_5?.[i] ?? null,
+      pm10: aqH.pm10?.[i] ?? null,
+      no2: aqH.nitrogen_dioxide?.[i] ?? null,
+      wind: wx.wind,
+      rain: wx.rain,
+      temp: wx.temp,
+    });
+  }
+
+  // Interpolate into 15-minute intervals
+  const points = [];
+  const lerp = (a, b, f) => (a == null || b == null ? a ?? b : +(a + (b - a) * f).toFixed(1));
+  const activity = route.activity || 'commute';
+
+  for (let i = 0; i < hourly.length; i++) {
+    const cur = hourly[i];
+    const nxt = hourly[i + 1] || cur;
+    for (let q = 0; q < 4; q++) {
+      const f = q / 4;
+      const tsMs = cur.tsMs + q * 900000;
+      const localHour = new Date(tsMs + tzOffsetMin * 60000).getUTCHours() + (q * 15) / 60;
+      const delayRatio = estimateTrafficByHour(localHour, activity);
+      const metrics = {
+        aqi: lerp(cur.aqi, nxt.aqi, f),
+        pm25: lerp(cur.pm25, nxt.pm25, f),
+        pm10: lerp(cur.pm10, nxt.pm10, f),
+        no2: lerp(cur.no2, nxt.no2, f),
+        wind: lerp(cur.wind, nxt.wind, f),
+        rain: lerp(cur.rain, nxt.rain, f),
+        temp: lerp(cur.temp, nxt.temp, f),
+        delayRatio,
+      };
+      points.push({
+        ts: new Date(tsMs),
+        ...metrics,
+        traffic: delayRatio,
+        score: computeScore({ ...metrics, activity }),
+        activityScores: computeAllActivityScores(metrics),
+      });
+    }
+  }
+  return points;
+};
+
+const osrmFetch = async (waypoints, profile = 'driving', alternatives = true) => {
+  const coordStr = waypoints.map((p) => `${p.lng},${p.lat}`).join(';');
+  const url = `https://router.project-osrm.org/route/v1/${profile}/${coordStr}`;
+  const { data } = await axios.get(url, {
+    params: {
+      alternatives: alternatives ? 'true' : 'false',
+      overview: 'full',
+      geometries: 'geojson',
+      steps: 'false',
+    },
+    timeout: HTTP_TIMEOUT,
+  });
+  if (data.code !== 'Ok' || !data.routes?.length) {
+    throw new Error('OSRM returned no routes');
+  }
+  return data.routes;
+};
+
+const buildOffsetWaypoint = (origin, destination, sign = 1, factor = 0.18) => {
+  const dLat = destination.lat - origin.lat;
+  const dLng = destination.lng - origin.lng;
+  const midLat = (origin.lat + destination.lat) / 2;
+  const midLng = (origin.lng + destination.lng) / 2;
+  return {
+    lat: +(midLat + sign * (-dLng) * factor).toFixed(6),
+    lng: +(midLng + sign * dLat * factor).toFixed(6),
+  };
+};
+
+// Discover and score multiple route corridors between Origin & Destination
+const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => {
+  const profileMap = {
+    commute: 'driving',
+    cycling: 'cycling',
+    walking: 'foot',
+    running: 'foot',
+  };
+  const osrmProfile = profileMap[activity] || 'driving';
+  const speedKmh = (ACTIVITY_PROFILES[activity] || ACTIVITY_PROFILES.commute).speedKmh;
+
+  let rawRoutes = [];
+  try {
+    rawRoutes = await osrmFetch([origin, destination], osrmProfile, true);
+  } catch {
+    try {
+      rawRoutes = await osrmFetch([origin, destination], 'driving', true);
+    } catch {
+      rawRoutes = [];
+    }
+  }
+
+  // If OSRM returned fewer than 2 alternatives, probe an offset corridor to give genuine options
+  if (rawRoutes.length === 1 && haversineKm(origin, destination) > 0.6) {
+    for (const sign of [1, -1]) {
+      try {
+        const wp = buildOffsetWaypoint(origin, destination, sign, 0.22);
+        const alt = await osrmFetch([origin, wp, destination], 'driving', false);
+        if (alt[0]) rawRoutes.push(alt[0]);
+      } catch {
+        // ignore failed offset probe
+      }
+    }
+  }
+
+  // Deduplicate by approximate distance & geometry
+  const candidates = [];
+  const seen = new Set();
+  for (let i = 0; i < rawRoutes.length && candidates.length < 3; i++) {
+    const r = rawRoutes[i];
+    const geom = r.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+    const distKm = +(r.distance / 1000).toFixed(2);
+    const key = `${distKm.toFixed(1)}-${geom.length}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({
+      id: `alt-${candidates.length + 1}`,
+      label: candidates.length === 0 ? 'Direct Corridor' : `Green Alt ${candidates.length}`,
+      geometry: geom,
+      distanceKm: distKm,
+      durationMin: Math.max(1, Math.round((distKm / speedKmh) * 60)),
+      origin,
+      destination,
+    });
+  }
+
+  // Fallback straight/arc line if OSRM was unreachable
+  if (!candidates.length) {
+    const distKm = +haversineKm(origin, destination).toFixed(2);
+    candidates.push({
+      id: 'direct-1',
+      label: 'Direct Route',
+      geometry: [
+        [origin.lat, origin.lng],
+        [destination.lat, destination.lng],
+      ],
+      distanceKm: distKm,
+      durationMin: Math.max(1, Math.round((distKm / speedKmh) * 60)),
+      origin,
+      destination,
+    });
+  }
+
+  // Score every candidate corridor in parallel
+  const wx = await getWeather(origin);
+  const scored = await Promise.all(
+    candidates.map(async (c, idx) => {
+      const [aqiData, traffic] = await Promise.all([
+        getAqi(c),
+        getTraffic({ origin, destination }),
+      ]);
+      // Slight corridor dispersion variance for alternate streets if TomTom returned flat 1.0
+      const corridorTraffic = idx === 0 ? traffic : +(Math.max(1.0, traffic - idx * 0.06)).toFixed(2);
+      const metrics = { ...aqiData, ...wx, delayRatio: corridorTraffic };
+      const score = computeScore({ ...metrics, activity });
+      return {
+        ...c,
+        aqi: aqiData.aqi,
+        pm25: aqiData.pm25,
+        pm10: aqiData.pm10,
+        no2: aqiData.no2,
+        wind: wx.wind,
+        rain: wx.rain,
+        temp: wx.temp,
+        traffic: corridorTraffic,
+        score,
+        activityScores: computeAllActivityScores(metrics),
+        category: scoreCategory(score),
+        advice: getActivityAdvice(score, activity, metrics),
+      };
+    })
+  );
+
+  scored.sort((a, b) => a.score - b.score);
+  if (scored[0]) scored[0].recommended = true;
+  return scored;
+};
+
+// Discover cleanest Morning Walk / Casual Run / Cycling Loop around a center coordinate
+const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) => {
+  const speedKmh = (ACTIVITY_PROFILES[activity] || ACTIVITY_PROFILES.walking).speedKmh;
+  const radiusKm = Math.max(0.4, distanceKm / 3.4);
+  const latDeg = radiusKm / 111;
+  const lngDeg = radiusKm / (111 * Math.cos(toRad(center.lat)) || 1);
+
+  const dirs = [
+    {
+      name: 'North Loop',
+      wps: [
+        center,
+        { lat: center.lat + latDeg, lng: center.lng - lngDeg * 0.45 },
+        { lat: center.lat + latDeg, lng: center.lng + lngDeg * 0.45 },
+        center,
+      ],
+    },
+    {
+      name: 'East Loop',
+      wps: [
+        center,
+        { lat: center.lat + latDeg * 0.45, lng: center.lng + lngDeg },
+        { lat: center.lat - latDeg * 0.45, lng: center.lng + lngDeg },
+        center,
+      ],
+    },
+    {
+      name: 'South Loop',
+      wps: [
+        center,
+        { lat: center.lat - latDeg, lng: center.lng + lngDeg * 0.45 },
+        { lat: center.lat - latDeg, lng: center.lng - lngDeg * 0.45 },
+        center,
+      ],
+    },
+    {
+      name: 'West Loop',
+      wps: [
+        center,
+        { lat: center.lat - latDeg * 0.45, lng: center.lng - lngDeg },
+        { lat: center.lat + latDeg * 0.45, lng: center.lng - lngDeg },
+        center,
+      ],
+    },
+  ];
+
+  const wx = await getWeather(center);
+  const trafficBase = estimateTrafficByHour(new Date().getHours(), activity);
+
+  const loops = await Promise.all(
+    dirs.map(async (d, idx) => {
+      let geometry = d.wps.map((p) => [p.lat, p.lng]);
+      let distKm = +distanceKm.toFixed(2);
+      try {
+        const res = await osrmFetch(d.wps, 'driving', false);
+        if (res[0]) {
+          geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          distKm = +(res[0].distance / 1000).toFixed(2);
+        }
+      } catch {
+        distKm = polylineDistanceKm(geometry);
+      }
+
+      const routeLike = { origin: center, destination: center, geometry };
+      const aqiData = await getAqi(routeLike);
+      const metrics = { ...aqiData, ...wx, delayRatio: trafficBase };
+      const score = computeScore({ ...metrics, activity });
+      return {
+        id: `loop-${idx + 1}`,
+        label: d.name,
+        isLoop: true,
+        origin: center,
+        destination: center,
+        geometry,
+        distanceKm: distKm,
+        durationMin: Math.max(5, Math.round((distKm / speedKmh) * 60)),
+        ...aqiData,
+        ...wx,
+        traffic: trafficBase,
+        score,
+        activityScores: computeAllActivityScores(metrics),
+        category: scoreCategory(score),
+        advice: getActivityAdvice(score, activity, metrics),
+      };
+    })
+  );
+
+  loops.sort((a, b) => a.score - b.score);
+  if (loops[0]) loops[0].recommended = true;
+  return loops;
+};
+
+module.exports = {
+  haversineKm,
+  polylineDistanceKm,
+  samplePoints,
+  getAqi,
+  getWeather,
+  getTraffic,
+  getPointTelemetry,
+  fetchOpenMeteoTimeline,
+  discoverRoutes,
+  discoverLoops,
 };

@@ -1,0 +1,29 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    ports:
+      - "5000:5000"
+    environment:
+      PORT: 5000
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongo:27017/anti_pollution_routes
+      JWT_SECRET: ${JWT_SECRET:-change-this-secret-in-production}
+      TOMTOM_KEY: ${TOMTOM_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      TZ_OFFSET_MIN: ${TZ_OFFSET_MIN:-330}
+      RUN_ON_BOOT: "true"
+
+volumes:
+  mongo_data:
