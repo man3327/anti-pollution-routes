@@ -14,40 +14,46 @@ const state = {
   lastError: null,
 };
 
+const numOr = (v, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
 const scoreRoute = async (route) => {
-  const [aqiData, wx, delayRatio] = await Promise.all([
+  const [aqiData, wx, rawDelayRatio] = await Promise.all([
     getAqi(route),
     getWeather(route.origin),
     getTraffic(route),
   ]);
+  const delayRatio = numOr(rawDelayRatio, 1.0);
   const ts = new Date(Math.floor(Date.now() / 900000) * 900000); // snap to 15 min
   const metrics = {
-    aqi: aqiData.aqi,
+    aqi: numOr(aqiData.aqi, 50),
     pm25: aqiData.pm25,
     pm10: aqiData.pm10,
     no2: aqiData.no2,
     delayRatio,
-    wind: wx.wind,
-    rain: wx.rain,
-    temp: wx.temp,
+    wind: numOr(wx.wind, 0),
+    rain: numOr(wx.rain, 0),
+    temp: numOr(wx.temp, 22),
   };
   const activity = route.activity || 'commute';
   const doc = {
     route: route._id,
     ts,
-    aqi: aqiData.aqi,
+    aqi: metrics.aqi,
     pm25: aqiData.pm25,
     pm10: aqiData.pm10,
     no2: aqiData.no2,
     traffic: delayRatio,
-    wind: wx.wind,
-    rain: wx.rain,
-    temp: wx.temp,
+    wind: metrics.wind,
+    rain: metrics.rain,
+    temp: metrics.temp,
     score: computeScore({ ...metrics, activity }),
     activityScores: computeAllActivityScores(metrics),
     source: 'live',
   };
-  return Score.findOneAndUpdate({ route: route._id, ts }, doc, { upsert: true, new: true });
+  return Score.findOneAndUpdate({ route: route._id, ts }, doc, {
+    upsert: true,
+    returnDocument: 'after',
+  });
 };
 
 const maybeNotify = async (route) => {

@@ -104,7 +104,19 @@ const estimateTrafficByHour = (hour, activity = 'commute') => {
 
 // Returns current travel time / free-flow travel time. 1.0 = no congestion.
 const getTraffic = async (route) => {
-  const { origin: o, destination: d } = route;
+  const o = route.origin;
+  let d = route.destination;
+
+  // For loop routes where start === end, probe the farthest midpoint along the loop
+  if (haversineKm(o, d) < 0.05 && Array.isArray(route.geometry) && route.geometry.length >= 3) {
+    const mid = route.geometry[Math.floor(route.geometry.length / 2)];
+    d = { lat: mid[0], lng: mid[1] };
+  }
+
+  if (haversineKm(o, d) < 0.05) {
+    return estimateTrafficByHour(new Date().getHours(), route.activity || 'commute');
+  }
+
   if (!process.env.TOMTOM_KEY) {
     if (!warnedMissingTomTom) {
       console.warn('TOMTOM_KEY missing, using diurnal traffic fallback');
@@ -118,9 +130,14 @@ const getTraffic = async (route) => {
       params: { traffic: true, key: process.env.TOMTOM_KEY },
       timeout: HTTP_TIMEOUT,
     });
-    const s = data.routes[0].summary;
-    const free = s.noTrafficTravelTimeInSeconds || s.travelTimeInSeconds;
-    return +(s.travelTimeInSeconds / free).toFixed(2);
+    const s = data.routes?.[0]?.summary;
+    const travel = Number(s?.travelTimeInSeconds);
+    const free = Number(s?.noTrafficTravelTimeInSeconds || travel);
+    if (!Number.isFinite(travel) || !Number.isFinite(free) || free <= 0) {
+      return 1.0;
+    }
+    const ratio = travel / free;
+    return Number.isFinite(ratio) && ratio > 0 ? +ratio.toFixed(2) : 1.0;
   } catch (e) {
     const detail = e.response ? `${e.response.status} ${JSON.stringify(e.response.data)}` : e.message;
     console.warn('TomTom failed, using traffic ratio 1.0:', detail);
@@ -487,10 +504,17 @@ const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) =
       let geometry = d.wps.map((p) => [p.lat, p.lng]);
       let distKm = +distanceKm.toFixed(2);
       try {
-        const res = await osrmFetch(d.wps, 'driving', false);
+        const res = await osrmFetch(d.wps, activity === 'cycling' ? 'cycling' : 'foot', false)
+          .catch(() => osrmFetch(d.wps, 'driving', false));
         if (res[0]) {
-          geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-          distKm = +(res[0].distance / 1000).toFixed(2);
+          const roadDistKm = +(res[0].distance / 1000).toFixed(2);
+          // Guard against river/highway detours producing huge loops (e.g. 44 km for a 4 km walk)
+          if (roadDistKm <= distanceKm * 2.2) {
+            geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+            distKm = roadDistKm;
+          } else {
+            distKm = polylineDistanceKm(geometry);
+          }
         }
       } catch {
         distKm = polylineDistanceKm(geometry);

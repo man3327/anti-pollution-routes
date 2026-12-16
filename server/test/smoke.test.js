@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { computeScore, computeAllActivityScores, scoreCategory } = require('../src/engine/scoring');
 const { slotOf, build, best } = require('../src/workers/forecast');
-const { haversineKm, samplePoints } = require('../src/engine/providers');
+const { haversineKm, samplePoints, getTraffic } = require('../src/engine/providers');
 const apiRouter = require('../src/routes/api');
 
 test('scoring engine produces bounded activity-aware scores', () => {
@@ -48,6 +48,17 @@ test('providers geometry helpers compute distance and sample points', () => {
   assert.equal(pts.length, 4);
   assert.equal(pts[0].lat, route.origin.lat);
   assert.equal(pts[3].lat, route.destination.lat);
+});
+
+test('getTraffic never returns NaN for loop routes (origin === destination)', async () => {
+  const loopRoute = {
+    origin: { lat: 27.5855, lng: 77.7005 },
+    destination: { lat: 27.5855, lng: 77.7005 },
+    activity: 'walking',
+  };
+  const ratio = await getTraffic(loopRoute);
+  assert.equal(typeof ratio, 'number');
+  assert.ok(Number.isFinite(ratio) && ratio >= 1.0, `expected finite ratio >= 1, got ${ratio}`);
 });
 
 test('API router mounts expected endpoints', () => {
