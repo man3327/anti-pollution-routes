@@ -171,13 +171,13 @@ router.get('/activities', (_req, res) => {
   res.json(ACTIVITY_PROFILES);
 });
 
-// Place search / Geocoding proxy (Nominatim OpenStreetMap)
+// Place search / Geocoding proxy (Nominatim OpenStreetMap, forced English labels)
 router.get('/geocode', wrap(async (req, res) => {
   const q = (req.query.q || '').trim();
   if (q.length < 2) return res.json([]);
   const { data } = await axios.get('https://nominatim.openstreetmap.org/search', {
-    params: { q, format: 'json', limit: 6 },
-    headers: { 'User-Agent': 'AntiPollutionRoutes/1.0' },
+    params: { q, format: 'json', limit: 6, 'accept-language': 'en' },
+    headers: { 'User-Agent': 'AntiPollutionRoutes/1.0', 'Accept-Language': 'en' },
     timeout: 8000,
   });
   res.json(
@@ -203,12 +203,12 @@ router.get('/telemetry', requireAuth, wrap(async (req, res) => {
 
 // Smart Route Discovery: compare corridors between A and B
 router.post('/discover/routes', requireAuth, wrap(async (req, res) => {
-  const { origin, destination, activity = 'commute' } = req.body;
+  const { origin, destination, activity = 'commute', preferLongClean = false } = req.body;
   if (!origin?.lat || !origin?.lng || !destination?.lat || !destination?.lng) {
     return res.status(400).json({ error: 'Origin and destination coordinates are required' });
   }
-  const routes = await discoverRoutes({ origin, destination, activity });
-  res.json({ activity, routes });
+  const routes = await discoverRoutes({ origin, destination, activity, preferLongClean });
+  res.json({ activity, preferLongClean, routes });
 }));
 
 // Clean-air Loop Generator for Morning Walkers, Casual Runners, and Cyclists

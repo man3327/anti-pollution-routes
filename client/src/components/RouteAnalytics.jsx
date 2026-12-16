@@ -17,15 +17,18 @@ import {
   Sun,
   Sunset,
   Clock,
-  Award,
+  Sliders,
+  LayoutDashboard,
+  CalendarClock,
 } from 'lucide-react';
 import api from '../api';
-import { ACTIVITIES, activityLabel, scoreMeta } from '../constants';
+import { ACTIVITIES, activityLabel, formatClock12, scoreMeta, trafficLabel } from '../constants';
 
 export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
+  const [section, setSection] = useState('overview'); // 'overview' | 'schedule' | 'details'
   const [viewMode, setViewMode] = useState('slots'); // 'slots' | 'forecast'
   const [forecastDay, setForecastDay] = useState(1);
-  const [slotFilter, setSlotFilter] = useState('all'); // 'all' | 'morning' | 'midday' | 'evening' | 'top10'
+  const [slotFilter, setSlotFilter] = useState('top10'); // 'top10' | 'morning' | 'midday' | 'evening' | 'all'
   const [activityView, setActivityView] = useState(route.activity || 'commute');
 
   const [latest, setLatest] = useState(route.latest || null);
@@ -69,15 +72,15 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
   }, [loadAnalytics]);
 
   const refreshNow = async () => {
-    setStatusMsg('Scoring live AQI, weather & traffic…');
+    setStatusMsg('Refreshing air quality, weather & traffic…');
     try {
       const { data } = await api.post(`/routes/${route._id}/refresh`);
       setLatest(data);
-      setStatusMsg('Updated live score.');
+      setStatusMsg('Live conditions updated.');
       await loadAnalytics();
       onRouteUpdated();
     } catch (e) {
-      setStatusMsg('Score failed: ' + (e.response?.data?.error || e.message));
+      setStatusMsg('Refresh failed: ' + (e.response?.data?.error || e.message));
     }
   };
 
@@ -87,7 +90,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
       await api.patch(`/routes/${route._id}`, { activity: newActivity });
       onRouteUpdated();
     } catch {
-      // keep local view even if patch fails
+      // keep local view
     }
   };
 
@@ -102,7 +105,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
   };
 
   const removeRoute = async () => {
-    if (!window.confirm(`Delete "${route.name}" and its score history?`)) return;
+    if (!window.confirm(`Delete "${route.name}"?`)) return;
     await api.delete(`/routes/${route._id}`);
     onDeleted();
   };
@@ -122,315 +125,370 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
       : latest?.score;
   const activeMeta = scoreMeta(activeScore);
   const windows = tableData?.windows || {};
+  const bestOverall = tableData?.best;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Header Card */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <h2 style={{ margin: 0, fontSize: 18 }}>{route.name}</h2>
-              <span className="score-badge" style={{ background: activeMeta.bg, color: activeMeta.color }}>
-                {activeScore ?? '—'} • {activeMeta.label}
-              </span>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
-              Mode: <strong>{activityLabel(activityView)}</strong>
-              {route.distanceKm ? ` • ${route.distanceKm} km` : ''}
-              {route.durationMin ? ` • ~${route.durationMin} min` : ''}
-              {route.isLoop ? ' • Loop Route' : ''}
-            </div>
+    <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Clean Hero Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0, fontSize: 19 }}>{route.name}</h2>
+            <span className="score-badge" style={{ background: activeMeta.bg, color: activeMeta.color }}>
+              {activeMeta.label} {activeScore != null ? `• ${activeScore}/100` : ''}
+            </span>
           </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-sm btn-primary" onClick={refreshNow}>
-              <RefreshCw size={13} /> Score Now
-            </button>
-            <button type="button" className="btn btn-sm" onClick={sendTestEmail}>
-              <Mail size={13} /> Test Email Alert
-            </button>
-            <button type="button" className="btn btn-sm btn-danger" onClick={removeRoute}>
-              <Trash2 size={13} /> Delete
-            </button>
+          <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+            {activityLabel(activityView)}
+            {route.distanceKm ? ` • ${route.distanceKm} km` : ''}
+            {route.durationMin ? ` • ~${route.durationMin} min` : ''}
+            {bestOverall ? (
+              <>
+                {' '}• Best time: <strong style={{ color: '#6ee7b7' }}>{formatClock12(bestOverall.time)}</strong>
+              </>
+            ) : null}
           </div>
         </div>
 
-        {/* Switch Activity Mode */}
-        <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Optimize score for:</span>
-          <div className="pill-group">
-            {ACTIVITIES.map((a) => (
-              <button
-                key={a.key}
-                type="button"
-                className={`pill ${activityView === a.key ? 'active' : ''}`}
-                onClick={() => changeRouteActivity(a.key)}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sm btn-primary" onClick={refreshNow}>
+            <RefreshCw size={13} /> Refresh
+          </button>
+          <button type="button" className="btn btn-sm" onClick={sendTestEmail}>
+            <Mail size={13} /> Email Alert
+          </button>
+          <button type="button" className="btn btn-sm btn-danger" onClick={removeRoute}>
+            <Trash2 size={13} />
+          </button>
         </div>
+      </div>
 
-        {statusMsg && (
-          <div style={{ marginTop: 10, fontSize: 12.5, color: '#6ee7b7' }}>{statusMsg}</div>
-        )}
-        {error && (
-          <div style={{ marginTop: 10, fontSize: 12.5, color: '#fca5a5' }}>{error}</div>
-        )}
+      {statusMsg && <div style={{ fontSize: 12.5, color: '#6ee7b7' }}>{statusMsg}</div>}
+      {error && <div style={{ fontSize: 12.5, color: '#fca5a5' }}>{error}</div>}
 
-        {/* Live Telemetry Metrics */}
-        {latest && (
-          <div style={{ marginTop: 14 }}>
+      {/* Simple Workspace Tabs */}
+      <div className="workspace-tabs">
+        <button
+          type="button"
+          className={`tab-btn ${section === 'overview' ? 'active' : ''}`}
+          onClick={() => setSection('overview')}
+        >
+          <LayoutDashboard size={14} /> Overview
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${section === 'schedule' ? 'active' : ''}`}
+          onClick={() => setSection('schedule')}
+        >
+          <CalendarClock size={14} /> 15-Min Schedule
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${section === 'details' ? 'active' : ''}`}
+          onClick={() => setSection('details')}
+        >
+          <Sliders size={14} /> Details & Modes
+        </button>
+      </div>
+
+      {/* TAB 1: SIMPLE OVERVIEW */}
+      {section === 'overview' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {latest?.advice && (
+            <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border)', fontSize: 13.5 }}>
+              {latest.advice}
+            </div>
+          )}
+
+          {/* 3 Friendly Summary Tiles */}
+          {latest && (
             <div className="metrics-grid">
               <div className="metric-tile">
-                <div className="metric-label">Pollution Score</div>
-                <div className="metric-value" style={{ color: activeMeta.color }}>
-                  {activeScore ?? '—'}
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 400 }}>/100</span>
+                <div className="metric-label">Air Quality Now</div>
+                <div className="metric-value" style={{ color: activeMeta.color, fontSize: 18 }}>
+                  {activeMeta.label}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  AQI {latest.aqi != null ? Math.round(latest.aqi) : '—'} • Score {activeScore ?? '—'}/100
                 </div>
               </div>
+              <div className="metric-tile">
+                <div className="metric-label">Road Traffic</div>
+                <div className="metric-value" style={{ fontSize: 18 }}>
+                  {trafficLabel(latest.traffic)}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {(latest.traffic || 1) <= 1.15 ? 'Smooth flow along route' : 'Expect slower speeds'}
+                </div>
+              </div>
+              <div className="metric-tile">
+                <div className="metric-label">Weather</div>
+                <div className="metric-value" style={{ fontSize: 18 }}>
+                  {latest.temp != null ? `${Math.round(latest.temp)}°C` : 'Mild'} • {latest.wind ?? 0} m/s wind
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {latest.rain > 0.5 ? `Rain ${latest.rain} mm` : 'Dry conditions'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Best Times Today */}
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13.5 }}>Best Times to Go</div>
+            <div className="metrics-grid">
+              {[
+                { title: 'Morning (5–9 AM)', icon: <Sunrise size={13} />, slot: windows.morningWalk },
+                { title: 'Afternoon', icon: <Sun size={13} />, slot: windows.midday },
+                { title: 'Evening', icon: <Sunset size={13} />, slot: windows.evening },
+              ].map((w) => {
+                const m = scoreMeta(w.slot?.score);
+                return (
+                  <div key={w.title} className="metric-tile">
+                    <div className="metric-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      {w.icon} {w.title}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
+                      <span style={{ fontSize: 17, fontWeight: 700 }}>{formatClock12(w.slot?.time)}</span>
+                      {w.slot?.score != null && (
+                        <span className="score-badge" style={{ background: m.bg, color: m.color }}>
+                          {m.short}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5-Day Outlook */}
+          {summaryDays.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13.5 }}>
+                Upcoming Days (click any day for 15-min times)
+              </div>
+              <div className="forecast-strip">
+                {summaryDays.map((d) => {
+                  const m = scoreMeta(d.bestScore ?? d.avgScore);
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      className="day-card"
+                      onClick={() => {
+                        setViewMode('forecast');
+                        setForecastDay(d.daysAhead);
+                        setSection('schedule');
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: 13 }}>{d.dayName}</strong>
+                        <span className="score-badge" style={{ background: m.bg, color: m.color }}>
+                          {m.short}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 5 }}>
+                        Best: <strong style={{ color: 'var(--text)' }}>{formatClock12(d.bestTime)}</strong>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: 15-MIN SCHEDULE & GRAPH */}
+      {section === 'schedule' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div className="pill-group">
+              <button
+                type="button"
+                className={`pill ${viewMode === 'slots' ? 'active' : ''}`}
+                onClick={() => setViewMode('slots')}
+              >
+                Last 7 Days Avg
+              </button>
+              {summaryDays.map((d) => (
+                <button
+                  key={d.date}
+                  type="button"
+                  className={`pill ${viewMode === 'forecast' && forecastDay === d.daysAhead ? 'active' : ''}`}
+                  onClick={() => { setViewMode('forecast'); setForecastDay(d.daysAhead); }}
+                >
+                  {d.dayName}
+                </button>
+              ))}
+            </div>
+            {loading && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Updating…</span>}
+          </div>
+
+          {tableData && tableData.table?.some((r) => r.score !== null) ? (
+            <div style={{ width: '100%', height: 220 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={tableData.table} margin={{ top: 8, right: 10, left: -18, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.42} />
+                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="time" interval={11} stroke="#64748b" fontSize={11} tickFormatter={formatClock12} />
+                  <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} />
+                  <ReferenceLine y={25} stroke="#10b981" strokeDasharray="3 3" />
+                  <Tooltip
+                    contentStyle={{
+                      background: '#0f172a',
+                      border: '1px solid #334155',
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                    labelFormatter={formatClock12}
+                    formatter={(val) => [`${val}/100 (${scoreMeta(val).label})`, 'Pollution Score']}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="score"
+                    stroke="#10b981"
+                    strokeWidth={2}
+                    fill="url(#scoreGrad)"
+                    connectNulls
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
+              No interval data yet. Click <strong>Refresh</strong> to load scores.
+            </div>
+          )}
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+              <strong style={{ fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Clock size={14} color="#10b981" /> 15-Minute Time Windows
+              </strong>
+              <div className="pill-group">
+                {[
+                  { id: 'top10', label: 'Best 10 Times' },
+                  { id: 'morning', label: 'Morning' },
+                  { id: 'midday', label: 'Afternoon' },
+                  { id: 'evening', label: 'Evening' },
+                  { id: 'all', label: 'All Day' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`pill ${slotFilter === f.id ? 'active' : ''}`}
+                    onClick={() => setSlotFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="slot-table-wrap">
+              <table className="slot-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Rating</th>
+                    <th>Score</th>
+                    <th>AQI</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSlots.map((r) => {
+                    const m = scoreMeta(r.score);
+                    const isBest = tableData?.best?.slot === r.slot;
+                    return (
+                      <tr key={r.slot}>
+                        <td>
+                          <strong>{formatClock12(r.time)}</strong>
+                          {isBest && (
+                            <span style={{ marginLeft: 6, fontSize: 10.5, color: '#10b981', fontWeight: 700 }}>
+                              ★ BEST
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className="score-badge" style={{ background: m.bg, color: m.color }}>
+                            {m.label}
+                          </span>
+                        </td>
+                        <td><strong style={{ color: m.color }}>{r.score}</strong>/100</td>
+                        <td>{r.aqi ?? '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: DETAILS & ACTIVITY MODES */}
+      {section === 'details' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 8 }}>
+              Compare or switch activity mode for this route:
+            </div>
+            <div className="metrics-grid">
+              {ACTIVITIES.map((a) => {
+                const s = latest?.activityScores?.[a.key];
+                const m = scoreMeta(s);
+                const isSel = activityView === a.key;
+                return (
+                  <button
+                    key={a.key}
+                    type="button"
+                    className={`day-card ${isSel ? 'active' : ''}`}
+                    onClick={() => changeRouteActivity(a.key)}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong>{a.label}</strong>
+                      {s != null && (
+                        <span className="score-badge" style={{ background: m.bg, color: m.color }}>
+                          {s}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>{a.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {latest && (
+            <div className="metrics-grid">
               <div className="metric-tile">
                 <div className="metric-label">US AQI</div>
                 <div className="metric-value">{latest.aqi != null ? Math.round(latest.aqi) : '—'}</div>
               </div>
               <div className="metric-tile">
-                <div className="metric-label">PM2.5 / NO₂</div>
-                <div className="metric-value" style={{ fontSize: 16 }}>
-                  {latest.pm25 != null ? `${latest.pm25}` : '—'} / {latest.no2 != null ? `${latest.no2}` : '—'}
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}> µg/m³</span>
-                </div>
+                <div className="metric-label">PM2.5</div>
+                <div className="metric-value">{latest.pm25 != null ? `${latest.pm25} µg/m³` : '—'}</div>
               </div>
               <div className="metric-tile">
-                <div className="metric-label">Traffic / Wind</div>
-                <div className="metric-value" style={{ fontSize: 16 }}>
-                  x{(latest.traffic || 1).toFixed(2)} • {latest.wind ?? 0} m/s
-                </div>
+                <div className="metric-label">PM10</div>
+                <div className="metric-value">{latest.pm10 != null ? `${latest.pm10} µg/m³` : '—'}</div>
+              </div>
+              <div className="metric-tile">
+                <div className="metric-label">NO₂ (Exhaust)</div>
+                <div className="metric-value">{latest.no2 != null ? `${latest.no2} µg/m³` : '—'}</div>
               </div>
             </div>
-            {latest.advice && (
-              <div style={{ marginTop: 10, fontSize: 12.5, color: '#cbd5e1', background: 'var(--bg-elevated)', padding: '8px 11px', borderRadius: 8, border: '1px solid var(--border)' }}>
-                {latest.advice}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Best Time Windows Summary */}
-      <div className="card">
-        <div style={{ fontWeight: 600, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Award size={15} color="#10b981" /> Best Clean-Air Windows ({viewMode === 'slots' ? 'Last 7 Days Avg' : `Forecast`})
-        </div>
-        <div className="metrics-grid">
-          {[
-            { title: 'Cleanest Overall', icon: <Clock size={13} />, slot: windows.overall },
-            { title: 'Morning Walk (05–09)', icon: <Sunrise size={13} />, slot: windows.morningWalk },
-            { title: 'Midday (10–16)', icon: <Sun size={13} />, slot: windows.midday },
-            { title: 'Evening (17–21)', icon: <Sunset size={13} />, slot: windows.evening },
-          ].map((w) => {
-            const m = scoreMeta(w.slot?.score);
-            return (
-              <div key={w.title} className="metric-tile">
-                <div className="metric-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  {w.icon} {w.title}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 4 }}>
-                  <span style={{ fontSize: 18, fontWeight: 700 }}>{w.slot?.time || '—'}</span>
-                  {w.slot?.score != null && (
-                    <span className="score-badge" style={{ background: m.bg, color: m.color }}>
-                      {w.slot.score}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Upcoming 5-Day Forecast Strip */}
-      {summaryDays.length > 0 && (
-        <div className="card">
-          <div style={{ fontWeight: 600, marginBottom: 10 }}>Upcoming Days Pollution Forecast</div>
-          <div className="forecast-strip">
-            {summaryDays.map((d) => {
-              const m = scoreMeta(d.bestScore ?? d.avgScore);
-              const isSel = viewMode === 'forecast' && forecastDay === d.daysAhead;
-              return (
-                <button
-                  key={d.date}
-                  type="button"
-                  className={`day-card ${isSel ? 'active' : ''}`}
-                  onClick={() => {
-                    setViewMode('forecast');
-                    setForecastDay(d.daysAhead);
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ fontSize: 13 }}>{d.dayName}</strong>
-                    <span className="score-badge" style={{ background: m.bg, color: m.color }}>
-                      {d.bestScore ?? d.avgScore ?? '—'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 5 }}>
-                    Best: <strong>{d.bestTime || '—'}</strong> • Avg AQI {d.avgAqi ?? '—'}
-                  </div>
-                  {d.morningBestTime && (
-                    <div style={{ fontSize: 11, color: '#6ee7b7', marginTop: 2 }}>
-                      Walk/Run: {d.morningBestTime} ({d.morningBestScore})
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          )}
         </div>
       )}
-
-      {/* Chart + 15-Minute Interval List */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-          <div className="pill-group">
-            <button
-              type="button"
-              className={`pill ${viewMode === 'slots' ? 'active' : ''}`}
-              onClick={() => setViewMode('slots')}
-            >
-              Last 7 Days (15-min Avg)
-            </button>
-            <button
-              type="button"
-              className={`pill ${viewMode === 'forecast' ? 'active' : ''}`}
-              onClick={() => setViewMode('forecast')}
-            >
-              Upcoming Forecast ({summaryDays.find((d) => d.daysAhead === forecastDay)?.dayName || `+${forecastDay}d`})
-            </button>
-          </div>
-          {loading && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading…</span>}
-        </div>
-
-        {tableData && tableData.table?.some((r) => r.score !== null) ? (
-          <div style={{ width: '100%', height: 250 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={tableData.table} margin={{ top: 8, right: 10, left: -16, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.45} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="time" interval={7} stroke="#64748b" fontSize={11} />
-                <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} />
-                <ReferenceLine y={25} stroke="#10b981" strokeDasharray="3 3" />
-                <ReferenceLine y={60} stroke="#f59e0b" strokeDasharray="3 3" />
-                <Tooltip
-                  contentStyle={{
-                    background: '#0f172a',
-                    border: '1px solid #334155',
-                    borderRadius: 8,
-                    fontSize: 12,
-                  }}
-                  formatter={(val, _name, item) => [
-                    `${val}/100 (AQI ${item?.payload?.aqi ?? '—'})`,
-                    'Pollution Score',
-                  ]}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="score"
-                  stroke="#10b981"
-                  strokeWidth={2}
-                  fill="url(#scoreGrad)"
-                  connectNulls
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        ) : (
-          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
-            No interval data yet. Click <strong>Score Now</strong> to capture live data.
-          </div>
-        )}
-
-        {/* 15-Minute Interval Pollution Score List */}
-        <div style={{ marginTop: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-            <strong style={{ fontSize: 13.5 }}>15-Minute Interval Pollution Scores</strong>
-            <div className="pill-group">
-              {[
-                { id: 'all', label: 'All (96)' },
-                { id: 'top10', label: 'Top 10 Cleanest' },
-                { id: 'morning', label: 'Morning (05–09)' },
-                { id: 'midday', label: 'Midday (10–16)' },
-                { id: 'evening', label: 'Evening (17–21)' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`pill ${slotFilter === f.id ? 'active' : ''}`}
-                  onClick={() => setSlotFilter(f.id)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="slot-table-wrap">
-            <table className="slot-table">
-              <thead>
-                <tr>
-                  <th>Time (15-min)</th>
-                  <th>Score</th>
-                  <th>Status</th>
-                  <th>AQI</th>
-                  <th>Wind</th>
-                  <th>Samples</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSlots.map((r) => {
-                  const m = scoreMeta(r.score);
-                  const isBest = tableData?.best?.slot === r.slot;
-                  return (
-                    <tr key={r.slot}>
-                      <td>
-                        <strong>{r.time}</strong>
-                        {isBest && (
-                          <span style={{ marginLeft: 6, fontSize: 10.5, color: '#10b981', fontWeight: 700 }}>
-                            ★ CLEANEST
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <strong style={{ color: m.color }}>{r.score}</strong>
-                      </td>
-                      <td>
-                        <span className="score-badge" style={{ background: m.bg, color: m.color }}>
-                          {m.label}
-                        </span>
-                      </td>
-                      <td>{r.aqi ?? '—'}</td>
-                      <td>{r.wind != null ? `${r.wind} m/s` : '—'}</td>
-                      <td style={{ color: 'var(--text-muted)' }}>{r.samples || 'Forecast'}</td>
-                    </tr>
-                  );
-                })}
-                {filteredSlots.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                      No interval scores in this window yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

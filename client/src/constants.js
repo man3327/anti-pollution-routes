@@ -9,12 +9,27 @@ export const activityLabel = (key) =>
   ACTIVITIES.find((a) => a.key === key)?.label || 'Daily Commute';
 
 export const scoreMeta = (score) => {
-  if (score == null) return { label: 'No Data', color: '#94a3b8', bg: 'rgba(148,163,184,0.16)' };
-  if (score <= 25) return { label: 'Very Clean', color: '#10b981', bg: 'rgba(16,185,129,0.18)' };
-  if (score <= 45) return { label: 'Good', color: '#34d399', bg: 'rgba(52,211,153,0.16)' };
-  if (score <= 65) return { label: 'Moderate', color: '#f59e0b', bg: 'rgba(245,158,11,0.18)' };
-  if (score <= 82) return { label: 'Poor', color: '#f97316', bg: 'rgba(249,115,22,0.18)' };
-  return { label: 'Hazardous', color: '#ef4444', bg: 'rgba(239,68,68,0.18)' };
+  if (score == null) return { label: 'No Data', short: 'No Data', color: '#94a3b8', bg: 'rgba(148,163,184,0.16)' };
+  if (score <= 25) return { label: 'Great Air', short: 'Great', color: '#10b981', bg: 'rgba(16,185,129,0.18)' };
+  if (score <= 45) return { label: 'Good Air', short: 'Good', color: '#34d399', bg: 'rgba(52,211,153,0.16)' };
+  if (score <= 65) return { label: 'Fair Air', short: 'Fair', color: '#f59e0b', bg: 'rgba(245,158,11,0.18)' };
+  if (score <= 82) return { label: 'Polluted', short: 'Poor', color: '#f97316', bg: 'rgba(249,115,22,0.18)' };
+  return { label: 'Avoid Outdoors', short: 'High', color: '#ef4444', bg: 'rgba(239,68,68,0.18)' };
+};
+
+export const formatClock12 = (hhmm) => {
+  if (!hhmm || !hhmm.includes(':')) return hhmm || '—';
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mStr} ${suffix}`;
+};
+
+export const trafficLabel = (ratio = 1) => {
+  if (ratio <= 1.15) return 'Light Traffic';
+  if (ratio <= 1.4) return 'Moderate Traffic';
+  return 'Heavy Traffic';
 };
 
 export const haversineKm = (a, b) => {

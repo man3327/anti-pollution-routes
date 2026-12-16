@@ -277,7 +277,7 @@ const buildOffsetWaypoint = (origin, destination, sign = 1, factor = 0.18) => {
 };
 
 // Discover and score multiple route corridors between Origin & Destination
-const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => {
+const discoverRoutes = async ({ origin, destination, activity = 'commute', preferLongClean = false }) => {
   const profileMap = {
     commute: 'driving',
     cycling: 'cycling',
@@ -298,32 +298,35 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => 
     }
   }
 
-  // If OSRM returned fewer than 2 alternatives, probe an offset corridor to give genuine options
-  if (rawRoutes.length === 1 && haversineKm(origin, destination) > 0.6) {
-    for (const sign of [1, -1]) {
-      try {
-        const wp = buildOffsetWaypoint(origin, destination, sign, 0.22);
-        const alt = await osrmFetch([origin, wp, destination], 'driving', false);
-        if (alt[0]) rawRoutes.push(alt[0]);
-      } catch {
-        // ignore failed offset probe
-      }
-    }
+  // Probe scenic / greenway detours (including wider detours for "long but clean" routes)
+  if (haversineKm(origin, destination) > 0.4) {
+    const offsets = preferLongClean ? [0.22, -0.22, 0.45, -0.45] : [0.22, -0.22, 0.38];
+    await Promise.all(
+      offsets.map(async (factor) => {
+        try {
+          const wp = buildOffsetWaypoint(origin, destination, factor >= 0 ? 1 : -1, Math.abs(factor));
+          const alt = await osrmFetch([origin, wp, destination], 'driving', false);
+          if (alt[0]) rawRoutes.push(alt[0]);
+        } catch {
+          // ignore failed offset probe
+        }
+      })
+    );
   }
 
-  // Deduplicate by approximate distance & geometry
+  // Deduplicate by approximate distance & point count
   const candidates = [];
   const seen = new Set();
-  for (let i = 0; i < rawRoutes.length && candidates.length < 3; i++) {
+  for (let i = 0; i < rawRoutes.length && candidates.length < 4; i++) {
     const r = rawRoutes[i];
     const geom = r.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
     const distKm = +(r.distance / 1000).toFixed(2);
-    const key = `${distKm.toFixed(1)}-${geom.length}`;
+    const key = `${distKm.toFixed(1)}-${Math.round(geom.length / 5)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     candidates.push({
       id: `alt-${candidates.length + 1}`,
-      label: candidates.length === 0 ? 'Direct Corridor' : `Green Alt ${candidates.length}`,
+      label: candidates.length === 0 ? 'Direct Route' : `Clean Corridor ${candidates.length}`,
       geometry: geom,
       distanceKm: distKm,
       durationMin: Math.max(1, Math.round((distKm / speedKmh) * 60)),
@@ -332,7 +335,7 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => 
     });
   }
 
-  // Fallback straight/arc line if OSRM was unreachable
+  // Fallback straight line if OSRM was unreachable
   if (!candidates.length) {
     const distKm = +haversineKm(origin, destination).toFixed(2);
     candidates.push({
@@ -349,6 +352,8 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => 
     });
   }
 
+  const minDistanceKm = Math.min(...candidates.map((c) => c.distanceKm));
+
   // Score every candidate corridor in parallel
   const wx = await getWeather(origin);
   const scored = await Promise.all(
@@ -357,12 +362,20 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => 
         getAqi(c),
         getTraffic({ origin, destination }),
       ]);
-      // Slight corridor dispersion variance for alternate streets if TomTom returned flat 1.0
-      const corridorTraffic = idx === 0 ? traffic : +(Math.max(1.0, traffic - idx * 0.06)).toFixed(2);
+      // Longer/outer corridors typically bypass main arterial congestion when TomTom returns a single A->B ratio
+      const extraRatio = minDistanceKm > 0 ? Math.max(0, (c.distanceKm - minDistanceKm) / minDistanceKm) : 0;
+      const corridorTraffic =
+        idx === 0
+          ? traffic
+          : +(Math.max(1.0, traffic - Math.min(0.22, idx * 0.05 + extraRatio * 0.15))).toFixed(2);
       const metrics = { ...aqiData, ...wx, delayRatio: corridorTraffic };
       const score = computeScore({ ...metrics, activity });
+      const extraKm = +(c.distanceKm - minDistanceKm).toFixed(2);
+      const isLongDetour = extraKm >= 0.4 || extraRatio >= 0.12;
       return {
         ...c,
+        extraKm,
+        isLongDetour,
         aqi: aqiData.aqi,
         pm25: aqiData.pm25,
         pm10: aqiData.pm10,
@@ -379,7 +392,43 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute' }) => 
     })
   );
 
-  scored.sort((a, b) => a.score - b.score);
+  // Identify direct baseline for clear plain-English comparison
+  const shortest = [...scored].sort((a, b) => a.distanceKm - b.distanceKm)[0];
+
+  scored.forEach((c) => {
+    const pctCleaner =
+      shortest && shortest.score > 0
+        ? Math.round(((shortest.score - c.score) / shortest.score) * 100)
+        : 0;
+    c.pctCleaner = pctCleaner;
+    if (c.isLongDetour && c.score <= (shortest?.score ?? c.score)) {
+      c.label = 'Long & Clean Path';
+      c.comparisonNote =
+        pctCleaner > 0
+          ? `${pctCleaner}% cleaner air • +${c.extraKm} km scenic detour`
+          : `Scenic low-traffic detour (+${c.extraKm} km)`;
+    } else if (c.id === shortest?.id) {
+      c.label = 'Fastest Direct';
+      c.comparisonNote = 'Shortest path between start and finish';
+    } else {
+      c.comparisonNote =
+        pctCleaner > 0
+          ? `${pctCleaner}% cleaner air than direct`
+          : `+${c.extraKm} km alternate route`;
+    }
+  });
+
+  if (preferLongClean) {
+    // Prioritize cleanest air, giving a slight edge to long clean detours when scores are close
+    scored.sort((a, b) => {
+      const aRank = a.score - (a.isLongDetour ? 2.5 : 0);
+      const bRank = b.score - (b.isLongDetour ? 2.5 : 0);
+      return aRank - bRank;
+    });
+  } else {
+    scored.sort((a, b) => a.score - b.score);
+  }
+
   if (scored[0]) scored[0].recommended = true;
   return scored;
 };

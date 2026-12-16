@@ -5,20 +5,20 @@ import api from '../api';
 import { getRoutePath, haversineKm, pointAtProgress, scoreMeta, activityLabel } from '../constants';
 
 const BASEMAPS = {
-  osm: {
-    label: 'OSM Street',
-    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap contributors',
-  },
   esri: {
-    label: 'World Street',
+    label: 'Street (EN)',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri',
+    attribution: '&copy; Esri & OpenStreetMap contributors',
   },
   satellite: {
     label: 'Satellite',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: '&copy; Esri',
+  },
+  osm: {
+    label: 'OSM Local',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
   },
 };
 
@@ -41,7 +41,7 @@ export default function MapWorkspace({
   const watchIdRef = useRef(null);
   const lastTelemetryPtRef = useRef(null);
 
-  const [basemap, setBasemap] = useState('osm');
+  const [basemap, setBasemap] = useState('esri');
 
   const [travelMode, setTravelMode] = useState('idle'); // 'idle' | 'gps' | 'sim'
   const [simPlaying, setSimPlaying] = useState(false);
@@ -60,7 +60,7 @@ export default function MapWorkspace({
       zoom: 13,
       zoomControl: true,
     });
-    const bm = BASEMAPS.osm;
+    const bm = BASEMAPS.esri;
     tileLayerRef.current = L.tileLayer(bm.url, {
       attribution: bm.attribution,
       maxZoom: 19,

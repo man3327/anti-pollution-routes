@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bike, Footprints, Car, Compass, Sparkles, Plus, CheckCircle2 } from 'lucide-react';
+import { Bike, Footprints, Car, Compass, Sparkles, Plus, CheckCircle2, Route as RouteIcon } from 'lucide-react';
 import api from '../api';
 import PlaceInput from './PlaceInput';
 import { ACTIVITIES, scoreMeta } from '../constants';
@@ -28,24 +28,28 @@ export default function RoutePlanner({
 }) {
   const [tab, setTab] = useState('ab'); // 'ab' | 'loop' | 'manual'
   const [activity, setActivity] = useState(defaultActivity);
+  const [preferLongClean, setPreferLongClean] = useState(true);
   const [distanceKm, setDistanceKm] = useState(4);
   const [routeName, setRouteName] = useState('');
   const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [msg, setMsg] = useState('');
-
-  // Manual coordinates fallback
   const [manual, setManual] = useState({ name: '', oLat: '', oLng: '', dLat: '', dLng: '' });
 
   const findRoutes = async () => {
     if (!origin || !destination) {
-      setMsg('Pick or search both Origin and Destination first.');
+      setMsg('Pick or search both Start and Finish locations first.');
       return;
     }
     setMsg('');
     setLoading(true);
     try {
-      const { data } = await api.post('/discover/routes', { origin, destination, activity });
+      const { data } = await api.post('/discover/routes', {
+        origin,
+        destination,
+        activity,
+        preferLongClean,
+      });
       onCandidatesLoaded(data.routes || []);
       if (data.routes?.[0]) onSelectCandidate(data.routes[0]);
     } catch (e) {
@@ -84,7 +88,7 @@ export default function RoutePlanner({
     try {
       const fallbackName = c.isLoop
         ? `${activity === 'cycling' ? 'Cycle' : activity === 'running' ? 'Run' : 'Morning Walk'} ${c.label}`
-        : `${origin?.label?.split(',')[0] || 'Start'} → ${destination?.label?.split(',')[0] || 'End'}`;
+        : `${origin?.label?.split(',')[0] || 'Start'} → ${destination?.label?.split(',')[0] || 'Finish'}`;
       const name = routeName.trim() || fallbackName;
       const { data } = await api.post('/routes', {
         name,
@@ -98,7 +102,6 @@ export default function RoutePlanner({
       });
       onCandidatesLoaded([]);
       setRouteName('');
-      setMsg(`Saved "${data.route.name}" with 7-day history!`);
       onRouteSaved(data.route);
     } catch (e) {
       setMsg(e.response?.data?.error || e.message);
@@ -123,7 +126,6 @@ export default function RoutePlanner({
         destination: { lat: vals[2], lng: vals[3] },
       });
       setManual({ name: '', oLat: '', oLng: '', dLat: '', dLng: '' });
-      setMsg('Route saved and scored!');
       onRouteSaved(data.route);
     } catch (e) {
       setMsg(e.response?.data?.error || e.message);
@@ -133,24 +135,14 @@ export default function RoutePlanner({
   };
 
   return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong style={{ fontSize: 14 }}>Plan Clean Route</strong>
-        {candidates.length > 0 && (
-          <button type="button" className="btn btn-sm" onClick={() => onCandidatesLoaded([])}>
-            Clear Options
-          </button>
-        )}
-      </div>
-
-      {/* Mode Tabs */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="pill-group">
         <button
           type="button"
           className={`pill ${tab === 'ab' ? 'active' : ''}`}
           onClick={() => { setTab('ab'); onCandidatesLoaded([]); setMsg(''); }}
         >
-          <Compass size={12} /> A → B Route
+          <Compass size={12} /> Point A → B
         </button>
         <button
           type="button"
@@ -173,9 +165,9 @@ export default function RoutePlanner({
         </button>
       </div>
 
-      {/* Activity Pills */}
+      {/* Activity */}
       <div>
-        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 5 }}>Activity Profile</div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 5 }}>How are you traveling?</div>
         <div className="pill-group">
           {ACTIVITIES.filter((a) => (tab === 'loop' ? a.key !== 'commute' : true)).map((a) => (
             <button
@@ -194,23 +186,50 @@ export default function RoutePlanner({
       {tab === 'ab' && (
         <>
           <PlaceInput
-            label="Origin"
+            label="Start"
             value={origin}
             onChange={onOriginChange}
             isPicking={pickTarget === 'origin'}
             onPickOnMap={() => onStartPick(pickTarget === 'origin' ? null : 'origin')}
-            placeholder="Start point or address…"
+            placeholder="Search start location…"
           />
           <PlaceInput
-            label="Destination"
+            label="Finish"
             value={destination}
             onChange={onDestinationChange}
             isPicking={pickTarget === 'destination'}
             onPickOnMap={() => onStartPick(pickTarget === 'destination' ? null : 'destination')}
-            placeholder="Destination address…"
+            placeholder="Search destination…"
           />
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '8px 10px',
+              borderRadius: 9,
+              background: preferLongClean ? 'rgba(16, 185, 129, 0.1)' : 'var(--bg-input)',
+              border: `1px solid ${preferLongClean ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)'}`,
+              cursor: 'pointer',
+              fontSize: 12.5,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={preferLongClean}
+              onChange={(e) => setPreferLongClean(e.target.checked)}
+            />
+            <div>
+              <div style={{ fontWeight: 600 }}>Find long & clean scenic path</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Includes wider low-traffic detours with cleaner air
+              </div>
+            </div>
+          </label>
+
           <button type="button" className="btn btn-primary" onClick={findRoutes} disabled={loading}>
-            <Sparkles size={14} /> {loading ? 'Scoring Corridors…' : 'Find Cleanest Routes'}
+            <Sparkles size={14} /> {loading ? 'Finding Cleanest Paths…' : 'Find Clean Routes'}
           </button>
         </>
       )}
@@ -218,7 +237,7 @@ export default function RoutePlanner({
       {tab === 'loop' && (
         <>
           <PlaceInput
-            label="Start / Finish Location"
+            label="Start / Finish Point"
             value={center}
             onChange={onCenterChange}
             isPicking={pickTarget === 'center'}
@@ -227,7 +246,7 @@ export default function RoutePlanner({
           />
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-muted)' }}>
-              <span>Target Loop Distance</span>
+              <span>Loop Distance</span>
               <strong>{distanceKm} km</strong>
             </div>
             <input
@@ -241,7 +260,7 @@ export default function RoutePlanner({
             />
           </div>
           <button type="button" className="btn btn-primary" onClick={findLoops} disabled={loading}>
-            <Sparkles size={14} /> {loading ? 'Checking Air Around Loops…' : 'Discover Cleanest Loops'}
+            <Sparkles size={14} /> {loading ? 'Checking Nearby Loops…' : 'Discover Cleanest Loops'}
           </button>
         </>
       )}
@@ -255,29 +274,34 @@ export default function RoutePlanner({
             onChange={(e) => setManual({ ...manual, name: e.target.value })}
           />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-            <input className="input" placeholder="Origin lat" value={manual.oLat} onChange={(e) => setManual({ ...manual, oLat: e.target.value })} />
-            <input className="input" placeholder="Origin lng" value={manual.oLng} onChange={(e) => setManual({ ...manual, oLng: e.target.value })} />
-            <input className="input" placeholder="Dest lat" value={manual.dLat} onChange={(e) => setManual({ ...manual, dLat: e.target.value })} />
-            <input className="input" placeholder="Dest lng" value={manual.dLng} onChange={(e) => setManual({ ...manual, dLng: e.target.value })} />
+            <input className="input" placeholder="Start lat" value={manual.oLat} onChange={(e) => setManual({ ...manual, oLat: e.target.value })} />
+            <input className="input" placeholder="Start lng" value={manual.oLng} onChange={(e) => setManual({ ...manual, oLng: e.target.value })} />
+            <input className="input" placeholder="Finish lat" value={manual.dLat} onChange={(e) => setManual({ ...manual, dLat: e.target.value })} />
+            <input className="input" placeholder="Finish lng" value={manual.dLng} onChange={(e) => setManual({ ...manual, dLng: e.target.value })} />
           </div>
           <button type="button" className="btn btn-primary" onClick={saveManual} disabled={loading}>
-            <Plus size={14} /> {loading ? 'Saving…' : 'Save & Score Route'}
+            <Plus size={14} /> {loading ? 'Saving…' : 'Save & Open Route'}
           </button>
         </div>
       )}
 
       {msg && (
-        <div style={{ fontSize: 12, color: msg.includes('Saved') ? '#6ee7b7' : '#fcd34d' }}>
-          {msg}
-        </div>
+        <div style={{ fontSize: 12, color: '#fcd34d' }}>{msg}</div>
       )}
 
-      {/* Candidate Results */}
       {candidates.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>
+              {candidates.length} Route Options
+            </span>
+            <button type="button" className="btn btn-sm" onClick={() => onCandidatesLoaded([])}>
+              Clear
+            </button>
+          </div>
           <input
             className="input"
-            placeholder="Optional custom route name before saving…"
+            placeholder="Name this route (optional)…"
             value={routeName}
             onChange={(e) => setRouteName(e.target.value)}
           />
@@ -292,21 +316,26 @@ export default function RoutePlanner({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>
-                      {c.label}{' '}
+                    <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <RouteIcon size={13} color={meta.color} />
+                      {c.label}
                       {c.recommended && (
-                        <span style={{ fontSize: 10.5, color: '#10b981', marginLeft: 4 }}>★ Cleanest</span>
+                        <span style={{ fontSize: 10.5, color: '#10b981' }}>★ Best</span>
                       )}
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      {c.distanceKm} km • ~{c.durationMin} min • AQI {Math.round(c.aqi)}
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                      {c.distanceKm} km • ~{c.durationMin} min
                     </div>
                   </div>
                   <span className="score-badge" style={{ background: meta.bg, color: meta.color }}>
-                    {c.score}
+                    {meta.short} ({c.score})
                   </span>
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>{c.advice}</div>
+                {c.comparisonNote && (
+                  <div style={{ fontSize: 11.5, color: '#a7f3d0', marginTop: 5 }}>
+                    {c.comparisonNote}
+                  </div>
+                )}
                 <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
                   <button
                     type="button"
@@ -317,7 +346,7 @@ export default function RoutePlanner({
                       saveCandidate(c);
                     }}
                   >
-                    <CheckCircle2 size={12} /> {savingId === c.id ? 'Saving…' : 'Save & Monitor'}
+                    <CheckCircle2 size={12} /> {savingId === c.id ? 'Saving…' : 'Save & Open'}
                   </button>
                 </div>
               </div>
