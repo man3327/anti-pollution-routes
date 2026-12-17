@@ -8,7 +8,7 @@ const Score = require('../models/Score');
 const NotificationLog = require('../models/NotificationLog');
 const { signToken, requireAuth } = require('../middleware/auth');
 const { ACTIVITY_PROFILES, scoreCategory, getActivityAdvice } = require('../engine/scoring');
-const { getPointTelemetry, discoverRoutes, discoverLoops } = require('../engine/providers');
+const { getPointTelemetry, discoverRoutes, discoverLoops, getCacheStats } = require('../engine/providers');
 const { slotTable, forecast, multiDaySummary, backfillRouteScores } = require('../workers/forecast');
 const { scoreRoute, getStatus } = require('../workers/scheduler');
 const { isSmtpConfigured, sendBestTime } = require('../notify/mailer');
@@ -37,6 +37,7 @@ router.get('/health', (_req, res) => {
     ok: dbReady,
     db: dbReady ? 'connected' : 'disconnected',
     scheduler: getStatus(),
+    cache: getCacheStats(),
     smtpConfigured: isSmtpConfigured(),
     timestamp: new Date().toISOString(),
   });

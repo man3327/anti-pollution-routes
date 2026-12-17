@@ -5,12 +5,19 @@ const { getAqi, getWeather, getTraffic } = require('../engine/providers');
 const { computeScore, computeAllActivityScores } = require('../engine/scoring');
 const { forecast, best, slotOf } = require('./forecast');
 const { sendBestTime } = require('../notify/mailer');
+const { mapWithConcurrency } = require('../utils/concurrency');
+
+const WORKER_CONCURRENCY = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 5));
 
 const state = {
   started: false,
   isRunning: false,
+  concurrency: WORKER_CONCURRENCY,
   lastRunAt: null,
+  lastDurationMs: null,
   lastCycleRoutes: 0,
+  lastSucceeded: 0,
+  lastFailed: 0,
   lastError: null,
 };
 
@@ -84,28 +91,46 @@ const maybeNotify = async (route) => {
   }
 };
 
+const processRoute = async (r, scorer = scoreRoute, notifier = maybeNotify) => {
+  await scorer(r);
+  try {
+    await notifier(r);
+  } catch (e) {
+    console.error(`Notify failed for route ${r._id}:`, e.message);
+  }
+};
+
+const processRoutesBatch = async (routes, { concurrency = WORKER_CONCURRENCY, scorer = scoreRoute, notifier = maybeNotify } = {}) => {
+  const settled = await mapWithConcurrency(routes, concurrency, (r) => processRoute(r, scorer, notifier));
+  let succeeded = 0;
+  let failed = 0;
+  settled.forEach((res, i) => {
+    if (res.status === 'fulfilled') {
+      succeeded += 1;
+    } else {
+      failed += 1;
+      console.error(`Scoring failed for route ${routes[i]?._id}:`, res.reason?.message || res.reason);
+    }
+  });
+  return { total: routes.length, succeeded, failed };
+};
+
 const runCycle = async () => {
   if (state.isRunning) return;
   state.isRunning = true;
   state.lastError = null;
+  const t0 = Date.now();
   try {
     const routes = await Route.find().populate('user');
-    for (const r of routes) {
-      try {
-        await scoreRoute(r);
-      } catch (e) {
-        console.error(`Scoring failed for route ${r._id}:`, e.message);
-        continue;
-      }
-      try {
-        await maybeNotify(r);
-      } catch (e) {
-        console.error(`Notify failed for route ${r._id}:`, e.message);
-      }
-    }
+    const summary = await processRoutesBatch(routes);
     state.lastRunAt = new Date().toISOString();
-    state.lastCycleRoutes = routes.length;
-    console.log(`Cycle done: ${routes.length} routes`);
+    state.lastDurationMs = Date.now() - t0;
+    state.lastCycleRoutes = summary.total;
+    state.lastSucceeded = summary.succeeded;
+    state.lastFailed = summary.failed;
+    console.log(
+      `Cycle done in ${state.lastDurationMs}ms: ${summary.succeeded}/${summary.total} routes (concurrency=${WORKER_CONCURRENCY})`
+    );
   } catch (e) {
     state.lastError = e.message;
     console.error('Cycle failed:', e.message);
@@ -120,4 +145,5 @@ exports.start = () => {
 };
 exports.runCycle = runCycle;
 exports.scoreRoute = scoreRoute;
+exports.processRoutesBatch = processRoutesBatch;
 exports.getStatus = () => ({ ...state });

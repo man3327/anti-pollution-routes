@@ -2,7 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { computeScore, computeAllActivityScores, scoreCategory } = require('../src/engine/scoring');
 const { slotOf, build, best } = require('../src/workers/forecast');
-const { haversineKm, samplePoints, getTraffic } = require('../src/engine/providers');
+const { haversineKm, samplePoints, getTraffic, getCacheStats } = require('../src/engine/providers');
+const { SpatialGridCache, toGridKey } = require('../src/engine/spatialCache');
+const { mapWithConcurrency } = require('../src/utils/concurrency');
+const { processRoutesBatch } = require('../src/workers/scheduler');
 const apiRouter = require('../src/routes/api');
 
 test('scoring engine produces bounded activity-aware scores', () => {
@@ -79,4 +82,74 @@ test('API router mounts expected endpoints', () => {
   ]) {
     assert.ok(paths.includes(expected), `missing route ${expected}`);
   }
+});
+
+test('SpatialGridCache snaps nearby coordinates, coalesces in-flight calls, and evicts LRU', async () => {
+  assert.equal(toGridKey('aqi', 28.6139, 77.2091, 2), 'aqi:28.61:77.21');
+  assert.equal(toGridKey('aqi', 28.6144, 77.2088, 2), 'aqi:28.61:77.21');
+  assert.notEqual(toGridKey('aqi', 28.6601, 77.2091, 2), 'aqi:28.61:77.21');
+
+  const cache = new SpatialGridCache({ name: 'test', ttlMs: 1000, maxEntries: 2, precision: 2 });
+  let fetches = 0;
+
+  // 8 concurrent calls inside the same ~1 km cell -> singleflight coalesces to 1 upstream call
+  const results = await Promise.all(
+    Array.from({ length: 8 }, (_, i) =>
+      cache.getOrFetch(28.611 + i * 0.0002, 77.211, async () => {
+        fetches += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return { aqi: 42 };
+      })
+    )
+  );
+  assert.equal(fetches, 1);
+  assert.equal(results.length, 8);
+  assert.equal(cache.getStats().coalesced, 7);
+
+  // Subsequent warm read hits cache directly
+  await cache.getOrFetch(28.612, 77.212, async () => {
+    fetches += 1;
+    return { aqi: 99 };
+  });
+  assert.equal(fetches, 1);
+  assert.equal(cache.getStats().hits, 1);
+
+  // LRU maxEntries cap (2 entries)
+  await cache.getOrFetch(19.07, 72.87, async () => ({ aqi: 55 }));
+  await cache.getOrFetch(12.97, 77.59, async () => ({ aqi: 30 }));
+  assert.equal(cache.getStats().entries, 2);
+
+  // Global provider cache stats shape check
+  const stats = getCacheStats();
+  assert.ok(stats.aqi && stats.weather && stats.traffic);
+});
+
+test('mapWithConcurrency & processRoutesBatch enforce max concurrency and isolate failures', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const items = [1, 2, 3, 4, 5, 6, 7];
+
+  const settled = await mapWithConcurrency(items, 2, async (n) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 15));
+    active -= 1;
+    if (n === 4) throw new Error('boom');
+    return n * 10;
+  });
+
+  assert.ok(maxActive <= 2 && maxActive >= 1, `expected maxActive <= 2, got ${maxActive}`);
+  assert.equal(settled[0].value, 10);
+  assert.equal(settled[3].status, 'rejected');
+  assert.equal(settled[6].value, 70);
+
+  const routes = [{ _id: 'r1' }, { _id: 'r2' }, { _id: 'r3' }];
+  const summary = await processRoutesBatch(routes, {
+    concurrency: 2,
+    scorer: async (r) => {
+      if (r._id === 'r2') throw new Error('transient');
+    },
+    notifier: async () => {},
+  });
+  assert.deepEqual(summary, { total: 3, succeeded: 2, failed: 1 });
 });

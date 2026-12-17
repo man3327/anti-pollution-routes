@@ -1,8 +1,14 @@
 const axios = require('axios');
 const { ACTIVITY_PROFILES, computeScore, computeAllActivityScores, scoreCategory, getActivityAdvice } = require('./scoring');
+const { SpatialGridCache, toGridKey } = require('./spatialCache');
+const { mapWithConcurrency } = require('../utils/concurrency');
 
 const HTTP_TIMEOUT = 10000;
 let warnedMissingTomTom = false;
+
+const aqiCache = new SpatialGridCache({ name: 'aqi', ttlMs: 15 * 60 * 1000, precision: 2 });
+const weatherCache = new SpatialGridCache({ name: 'wx', ttlMs: 15 * 60 * 1000, precision: 2 });
+const trafficCache = new SpatialGridCache({ name: 'traffic', ttlMs: 5 * 60 * 1000, precision: 2 });
 
 const toRad = (d) => (d * Math.PI) / 180;
 
@@ -52,8 +58,17 @@ const avg = (arr) => {
 
 const getAqi = async (route) => {
   const pts = samplePoints(route, 3);
-  const results = await Promise.all(
-    pts.map(async (p) => {
+
+  // Deduplicate sampled coordinates that fall inside the same ~1.1 km spatial grid cell
+  const byGrid = new Map();
+  for (const p of pts) {
+    const key = aqiCache.keyFor(p.lat, p.lng);
+    if (!byGrid.has(key)) byGrid.set(key, p);
+  }
+  const uniquePts = Array.from(byGrid.values());
+
+  const settled = await mapWithConcurrency(uniquePts, 3, (p) =>
+    aqiCache.getOrFetch(p.lat, p.lng, async () => {
       const { data } = await axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
         params: {
           latitude: p.lat,
@@ -66,8 +81,12 @@ const getAqi = async (route) => {
     })
   );
 
+  const results = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
   const aqi = avg(results.map((r) => r.us_aqi));
-  if (aqi === null) throw new Error('AQI API returned no values');
+  if (aqi === null) {
+    const firstErr = settled.find((r) => r.status === 'rejected')?.reason;
+    throw new Error(firstErr?.message || 'AQI API returned no values');
+  }
   return {
     aqi: +aqi.toFixed(1),
     pm25: avg(results.map((r) => r.pm2_5)) !== null ? +avg(results.map((r) => r.pm2_5)).toFixed(1) : null,
@@ -76,23 +95,24 @@ const getAqi = async (route) => {
   };
 };
 
-const getWeather = async ({ lat, lng }) => {
-  const { data } = await axios.get('https://api.open-meteo.com/v1/forecast', {
-    params: {
-      latitude: lat,
-      longitude: lng,
-      current: 'wind_speed_10m,precipitation,temperature_2m',
-      wind_speed_unit: 'ms',
-    },
-    timeout: HTTP_TIMEOUT,
+const getWeather = async ({ lat, lng }) =>
+  weatherCache.getOrFetch(lat, lng, async () => {
+    const { data } = await axios.get('https://api.open-meteo.com/v1/forecast', {
+      params: {
+        latitude: lat,
+        longitude: lng,
+        current: 'wind_speed_10m,precipitation,temperature_2m',
+        wind_speed_unit: 'ms',
+      },
+      timeout: HTTP_TIMEOUT,
+    });
+    const c = data.current || {};
+    return {
+      wind: c.wind_speed_10m ?? 0,
+      rain: c.precipitation ?? 0,
+      temp: c.temperature_2m ?? 22,
+    };
   });
-  const c = data.current || {};
-  return {
-    wind: c.wind_speed_10m ?? 0,
-    rain: c.precipitation ?? 0,
-    temp: c.temperature_2m ?? 22,
-  };
-};
 
 // Typical urban diurnal traffic proxy when TomTom key is unavailable or for forecast hours
 const estimateTrafficByHour = (hour, activity = 'commute') => {
@@ -124,20 +144,23 @@ const getTraffic = async (route) => {
     }
     return 1.0;
   }
+  const corridorKey = `${toGridKey('o', o.lat, o.lng)}->${toGridKey('d', d.lat, d.lng)}`;
   try {
-    const url = `https://api.tomtom.com/routing/1/calculateRoute/${o.lat},${o.lng}:${d.lat},${d.lng}/json`;
-    const { data } = await axios.get(url, {
-      params: { traffic: true, key: process.env.TOMTOM_KEY },
-      timeout: HTTP_TIMEOUT,
+    return await trafficCache.getOrFetchByKey(corridorKey, async () => {
+      const url = `https://api.tomtom.com/routing/1/calculateRoute/${o.lat},${o.lng}:${d.lat},${d.lng}/json`;
+      const { data } = await axios.get(url, {
+        params: { traffic: true, key: process.env.TOMTOM_KEY },
+        timeout: HTTP_TIMEOUT,
+      });
+      const s = data.routes?.[0]?.summary;
+      const travel = Number(s?.travelTimeInSeconds);
+      const free = Number(s?.noTrafficTravelTimeInSeconds || travel);
+      if (!Number.isFinite(travel) || !Number.isFinite(free) || free <= 0) {
+        return 1.0;
+      }
+      const ratio = travel / free;
+      return Number.isFinite(ratio) && ratio > 0 ? +ratio.toFixed(2) : 1.0;
     });
-    const s = data.routes?.[0]?.summary;
-    const travel = Number(s?.travelTimeInSeconds);
-    const free = Number(s?.noTrafficTravelTimeInSeconds || travel);
-    if (!Number.isFinite(travel) || !Number.isFinite(free) || free <= 0) {
-      return 1.0;
-    }
-    const ratio = travel / free;
-    return Number.isFinite(ratio) && ratio > 0 ? +ratio.toFixed(2) : 1.0;
   } catch (e) {
     const detail = e.response ? `${e.response.status} ${JSON.stringify(e.response.data)}` : e.message;
     console.warn('TomTom failed, using traffic ratio 1.0:', detail);
@@ -371,43 +394,45 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute', prefe
 
   const minDistanceKm = Math.min(...candidates.map((c) => c.distanceKm));
 
-  // Score every candidate corridor in parallel
+  // Score every candidate corridor with bounded concurrency
   const wx = await getWeather(origin);
-  const scored = await Promise.all(
-    candidates.map(async (c, idx) => {
-      const [aqiData, traffic] = await Promise.all([
-        getAqi(c),
-        getTraffic({ origin, destination }),
-      ]);
-      // Longer/outer corridors typically bypass main arterial congestion when TomTom returns a single A->B ratio
-      const extraRatio = minDistanceKm > 0 ? Math.max(0, (c.distanceKm - minDistanceKm) / minDistanceKm) : 0;
-      const corridorTraffic =
-        idx === 0
-          ? traffic
-          : +(Math.max(1.0, traffic - Math.min(0.22, idx * 0.05 + extraRatio * 0.15))).toFixed(2);
-      const metrics = { ...aqiData, ...wx, delayRatio: corridorTraffic };
-      const score = computeScore({ ...metrics, activity });
-      const extraKm = +(c.distanceKm - minDistanceKm).toFixed(2);
-      const isLongDetour = extraKm >= 0.4 || extraRatio >= 0.12;
-      return {
-        ...c,
-        extraKm,
-        isLongDetour,
-        aqi: aqiData.aqi,
-        pm25: aqiData.pm25,
-        pm10: aqiData.pm10,
-        no2: aqiData.no2,
-        wind: wx.wind,
-        rain: wx.rain,
-        temp: wx.temp,
-        traffic: corridorTraffic,
-        score,
-        activityScores: computeAllActivityScores(metrics),
-        category: scoreCategory(score),
-        advice: getActivityAdvice(score, activity, metrics),
-      };
-    })
-  );
+  const scoredSettled = await mapWithConcurrency(candidates, 3, async (c, idx) => {
+    const [aqiData, traffic] = await Promise.all([
+      getAqi(c),
+      getTraffic({ origin, destination }),
+    ]);
+    // Longer/outer corridors typically bypass main arterial congestion when TomTom returns a single A->B ratio
+    const extraRatio = minDistanceKm > 0 ? Math.max(0, (c.distanceKm - minDistanceKm) / minDistanceKm) : 0;
+    const corridorTraffic =
+      idx === 0
+        ? traffic
+        : +(Math.max(1.0, traffic - Math.min(0.22, idx * 0.05 + extraRatio * 0.15))).toFixed(2);
+    const metrics = { ...aqiData, ...wx, delayRatio: corridorTraffic };
+    const score = computeScore({ ...metrics, activity });
+    const extraKm = +(c.distanceKm - minDistanceKm).toFixed(2);
+    const isLongDetour = extraKm >= 0.4 || extraRatio >= 0.12;
+    return {
+      ...c,
+      extraKm,
+      isLongDetour,
+      aqi: aqiData.aqi,
+      pm25: aqiData.pm25,
+      pm10: aqiData.pm10,
+      no2: aqiData.no2,
+      wind: wx.wind,
+      rain: wx.rain,
+      temp: wx.temp,
+      traffic: corridorTraffic,
+      score,
+      activityScores: computeAllActivityScores(metrics),
+      category: scoreCategory(score),
+      advice: getActivityAdvice(score, activity, metrics),
+    };
+  });
+  const scored = scoredSettled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (!scored.length) {
+    throw new Error(scoredSettled[0]?.reason?.message || 'Unable to score candidate routes');
+  }
 
   // Identify direct baseline for clear plain-English comparison
   const shortest = [...scored].sort((a, b) => a.distanceKm - b.distanceKm)[0];
@@ -499,55 +524,63 @@ const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) =
   const wx = await getWeather(center);
   const trafficBase = estimateTrafficByHour(new Date().getHours(), activity);
 
-  const loops = await Promise.all(
-    dirs.map(async (d, idx) => {
-      let geometry = d.wps.map((p) => [p.lat, p.lng]);
-      let distKm = +distanceKm.toFixed(2);
-      try {
-        const res = await osrmFetch(d.wps, activity === 'cycling' ? 'cycling' : 'foot', false)
-          .catch(() => osrmFetch(d.wps, 'driving', false));
-        if (res[0]) {
-          const roadDistKm = +(res[0].distance / 1000).toFixed(2);
-          // Guard against river/highway detours producing huge loops (e.g. 44 km for a 4 km walk)
-          if (roadDistKm <= distanceKm * 2.2) {
-            geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-            distKm = roadDistKm;
-          } else {
-            distKm = polylineDistanceKm(geometry);
-          }
+  const loopsSettled = await mapWithConcurrency(dirs, 2, async (d, idx) => {
+    let geometry = d.wps.map((p) => [p.lat, p.lng]);
+    let distKm = +distanceKm.toFixed(2);
+    try {
+      const res = await osrmFetch(d.wps, activity === 'cycling' ? 'cycling' : 'foot', false)
+        .catch(() => osrmFetch(d.wps, 'driving', false));
+      if (res[0]) {
+        const roadDistKm = +(res[0].distance / 1000).toFixed(2);
+        // Guard against river/highway detours producing huge loops (e.g. 44 km for a 4 km walk)
+        if (roadDistKm <= distanceKm * 2.2) {
+          geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          distKm = roadDistKm;
+        } else {
+          distKm = polylineDistanceKm(geometry);
         }
-      } catch {
-        distKm = polylineDistanceKm(geometry);
       }
+    } catch {
+      distKm = polylineDistanceKm(geometry);
+    }
 
-      const routeLike = { origin: center, destination: center, geometry };
-      const aqiData = await getAqi(routeLike);
-      const metrics = { ...aqiData, ...wx, delayRatio: trafficBase };
-      const score = computeScore({ ...metrics, activity });
-      return {
-        id: `loop-${idx + 1}`,
-        label: d.name,
-        isLoop: true,
-        origin: center,
-        destination: center,
-        geometry,
-        distanceKm: distKm,
-        durationMin: Math.max(5, Math.round((distKm / speedKmh) * 60)),
-        ...aqiData,
-        ...wx,
-        traffic: trafficBase,
-        score,
-        activityScores: computeAllActivityScores(metrics),
-        category: scoreCategory(score),
-        advice: getActivityAdvice(score, activity, metrics),
-      };
-    })
-  );
+    const routeLike = { origin: center, destination: center, geometry };
+    const aqiData = await getAqi(routeLike);
+    const metrics = { ...aqiData, ...wx, delayRatio: trafficBase };
+    const score = computeScore({ ...metrics, activity });
+    return {
+      id: `loop-${idx + 1}`,
+      label: d.name,
+      isLoop: true,
+      origin: center,
+      destination: center,
+      geometry,
+      distanceKm: distKm,
+      durationMin: Math.max(5, Math.round((distKm / speedKmh) * 60)),
+      ...aqiData,
+      ...wx,
+      traffic: trafficBase,
+      score,
+      activityScores: computeAllActivityScores(metrics),
+      category: scoreCategory(score),
+      advice: getActivityAdvice(score, activity, metrics),
+    };
+  });
+  const loops = loopsSettled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (!loops.length) {
+    throw new Error(loopsSettled[0]?.reason?.message || 'Unable to score loop routes');
+  }
 
   loops.sort((a, b) => a.score - b.score);
   if (loops[0]) loops[0].recommended = true;
   return loops;
 };
+
+const getCacheStats = () => ({
+  aqi: aqiCache.getStats(),
+  weather: weatherCache.getStats(),
+  traffic: trafficCache.getStats(),
+});
 
 module.exports = {
   haversineKm,
@@ -560,4 +593,5 @@ module.exports = {
   fetchOpenMeteoTimeline,
   discoverRoutes,
   discoverLoops,
+  getCacheStats,
 };
