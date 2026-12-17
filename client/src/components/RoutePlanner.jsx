@@ -207,10 +207,11 @@ export default function RoutePlanner({
               display: 'flex',
               alignItems: 'center',
               gap: 8,
-              padding: '8px 10px',
-              borderRadius: 9,
-              background: preferLongClean ? 'rgba(16, 185, 129, 0.1)' : 'var(--bg-input)',
-              border: `1px solid ${preferLongClean ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)'}`,
+              padding: '9px 11px',
+              borderRadius: 10,
+              background: preferLongClean ? '#fff0f7' : '#ffffff',
+              border: '2px solid #18181b',
+              boxShadow: preferLongClean ? '2px 2px 0 #ff2e8b' : 'none',
               cursor: 'pointer',
               fontSize: 12.5,
             }}
@@ -256,7 +257,7 @@ export default function RoutePlanner({
               step={1}
               value={distanceKm}
               onChange={(e) => setDistanceKm(Number(e.target.value))}
-              style={{ width: '100%', accentColor: '#10b981' }}
+              style={{ width: '100%', accentColor: '#ff2e8b' }}
             />
           </div>
           <button type="button" className="btn btn-primary" onClick={findLoops} disabled={loading}>
@@ -286,7 +287,7 @@ export default function RoutePlanner({
       )}
 
       {msg && (
-        <div style={{ fontSize: 12, color: '#fcd34d' }}>{msg}</div>
+        <div style={{ fontSize: 12, color: '#dc2626', fontWeight: 600 }}>{msg}</div>
       )}
 
       {candidates.length > 0 && (
@@ -320,7 +321,7 @@ export default function RoutePlanner({
                       <RouteIcon size={13} color={meta.color} />
                       {c.label}
                       {c.recommended && (
-                        <span style={{ fontSize: 10.5, color: '#10b981' }}>★ Best</span>
+                        <span style={{ fontSize: 10.5, color: '#ff2e8b', fontWeight: 800 }}>★ Best</span>
                       )}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
@@ -332,7 +333,7 @@ export default function RoutePlanner({
                   </span>
                 </div>
                 {c.comparisonNote && (
-                  <div style={{ fontSize: 11.5, color: '#a7f3d0', marginTop: 5 }}>
+                  <div style={{ fontSize: 11.5, color: '#047857', fontWeight: 700, marginTop: 5 }}>
                     {c.comparisonNote}
                   </div>
                 )}

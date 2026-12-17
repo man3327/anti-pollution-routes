@@ -133,7 +133,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: 19 }}>{route.name}</h2>
+            <h2 className="pixel-font" style={{ margin: 0, fontSize: 18 }}>{route.name}</h2>
             <span className="score-badge" style={{ background: activeMeta.bg, color: activeMeta.color }}>
               {activeMeta.label} {activeScore != null ? `• ${activeScore}/100` : ''}
             </span>
@@ -144,7 +144,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
             {route.durationMin ? ` • ~${route.durationMin} min` : ''}
             {bestOverall ? (
               <>
-                {' '}• Best time: <strong style={{ color: '#6ee7b7' }}>{formatClock12(bestOverall.time)}</strong>
+                {' '}• Best time: <strong style={{ color: '#be185d' }}>{formatClock12(bestOverall.time)}</strong>
               </>
             ) : null}
           </div>
@@ -163,8 +163,8 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
         </div>
       </div>
 
-      {statusMsg && <div style={{ fontSize: 12.5, color: '#6ee7b7' }}>{statusMsg}</div>}
-      {error && <div style={{ fontSize: 12.5, color: '#fca5a5' }}>{error}</div>}
+      {statusMsg && <div style={{ fontSize: 12.5, color: '#047857', fontWeight: 700 }}>{statusMsg}</div>}
+      {error && <div style={{ fontSize: 12.5, color: '#dc2626', fontWeight: 700 }}>{error}</div>}
 
       {/* Simple Workspace Tabs */}
       <div className="workspace-tabs">
@@ -195,7 +195,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
       {section === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {latest?.advice && (
-            <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border)', fontSize: 13.5 }}>
+            <div style={{ padding: '12px 14px', borderRadius: 10, background: '#fff5fa', border: '2px solid #18181b', fontSize: 13.5, fontWeight: 600 }}>
               {latest.advice}
             </div>
           )}
@@ -332,20 +332,22 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
                 <AreaChart data={tableData.table} margin={{ top: 8, right: 10, left: -18, bottom: 0 }}>
                   <defs>
                     <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.42} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="#ff2e8b" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#ff2e8b" stopOpacity={0.03} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="time" interval={11} stroke="#64748b" fontSize={11} tickFormatter={formatClock12} />
-                  <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} />
-                  <ReferenceLine y={25} stroke="#10b981" strokeDasharray="3 3" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <XAxis dataKey="time" interval={11} stroke="#52525b" fontSize={11} tickFormatter={formatClock12} />
+                  <YAxis domain={[0, 100]} stroke="#52525b" fontSize={11} />
+                  <ReferenceLine y={25} stroke="#10b981" strokeDasharray="4 4" />
                   <Tooltip
                     contentStyle={{
-                      background: '#0f172a',
-                      border: '1px solid #334155',
-                      borderRadius: 8,
+                      background: '#ffffff',
+                      border: '2px solid #18181b',
+                      borderRadius: 10,
+                      boxShadow: '3px 3px 0 #18181b',
                       fontSize: 12,
+                      color: '#18181b',
                     }}
                     labelFormatter={formatClock12}
                     formatter={(val) => [`${val}/100 (${scoreMeta(val).label})`, 'Pollution Score']}
@@ -353,8 +355,8 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
                   <Area
                     type="monotone"
                     dataKey="score"
-                    stroke="#10b981"
-                    strokeWidth={2}
+                    stroke="#ff2e8b"
+                    strokeWidth={2.5}
                     fill="url(#scoreGrad)"
                     connectNulls
                   />
@@ -370,7 +372,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
               <strong style={{ fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Clock size={14} color="#10b981" /> 15-Minute Time Windows
+                <Clock size={14} color="#ff2e8b" /> 15-Minute Time Windows
               </strong>
               <div className="pill-group">
                 {[
@@ -411,7 +413,7 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
                         <td>
                           <strong>{formatClock12(r.time)}</strong>
                           {isBest && (
-                            <span style={{ marginLeft: 6, fontSize: 10.5, color: '#10b981', fontWeight: 700 }}>
+                            <span style={{ marginLeft: 6, fontSize: 10.5, color: '#ff2e8b', fontWeight: 800 }}>
                               ★ BEST
                             </span>
                           )}

@@ -350,8 +350,8 @@ export default function MapWorkspace({
             </>
           ) : (
             <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: '#38bdf8' }}>
-                <Radio size={14} /> {travelMode === 'gps' ? 'Live GPS Tracking' : 'Simulating Travel'}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#ff2e8b' }}>
+                <Radio size={14} /> {travelMode === 'gps' ? 'Live GPS' : 'Simulating'}
               </span>
               {travelMode === 'sim' && (
                 <>
@@ -388,7 +388,7 @@ export default function MapWorkspace({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {pickTarget && (
-            <div className="map-hud-card" style={{ borderColor: 'var(--accent)', color: '#6ee7b7', fontSize: 12.5, fontWeight: 600 }}>
+            <div className="map-hud-card" style={{ borderColor: '#ff2e8b', color: '#be185d', fontSize: 12.5, fontWeight: 700 }}>
               Click anywhere on the map to set {pickTarget}
             </div>
           )}
@@ -411,7 +411,7 @@ export default function MapWorkspace({
       {(travelMode !== 'idle' || gpsError) && (
         <div className="map-hud-bottom">
           <div className="map-hud-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {gpsError && <div style={{ color: '#fca5a5', fontSize: 12 }}>{gpsError}</div>}
+            {gpsError && <div style={{ color: '#dc2626', fontSize: 12, fontWeight: 600 }}>{gpsError}</div>}
             {travelMode === 'sim' && (
               <input
                 type="range"
@@ -420,12 +420,12 @@ export default function MapWorkspace({
                 step={0.01}
                 value={simProgress}
                 onChange={(e) => setSimProgress(Number(e.target.value))}
-                style={{ width: '100%', accentColor: '#10b981' }}
+                style={{ width: '100%', accentColor: '#ff2e8b' }}
               />
             )}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
                   Live Local Air ({activityLabel(activeRoute?.activity)})
                 </div>
                 {telemetry ? (
@@ -436,7 +436,7 @@ export default function MapWorkspace({
                     >
                       Score {telemetry.score} • {telemetry.category.label}
                     </span>
-                    <span style={{ fontSize: 12.5 }}>AQI {Math.round(telemetry.aqi)}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>AQI {Math.round(telemetry.aqi)}</span>
                     {telemetry.pm25 != null && <span style={{ fontSize: 12.5 }}>PM2.5 {telemetry.pm25} µg/m³</span>}
                     <span style={{ fontSize: 12.5 }}>Wind {telemetry.wind} m/s</span>
                   </div>
@@ -447,13 +447,13 @@ export default function MapWorkspace({
 
               {remainingKm != null && (
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>REMAINING</div>
-                  <div style={{ fontSize: 16, fontWeight: 700 }}>{remainingKm} km</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 700 }}>REMAINING</div>
+                  <div style={{ fontSize: 16, fontWeight: 800 }}>{remainingKm} km</div>
                 </div>
               )}
             </div>
             {telemetry?.advice && (
-              <div style={{ fontSize: 12, color: '#a7f3d0' }}>{telemetry.advice}</div>
+              <div style={{ fontSize: 12, color: '#be185d', fontWeight: 600 }}>{telemetry.advice}</div>
             )}
           </div>
         </div>

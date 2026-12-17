@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Wind, Bell, LogOut, Map as MapIcon, PlusCircle } from 'lucide-react';
+import { Bell, LogOut, Map as MapIcon, PlusCircle } from 'lucide-react';
 import api from './api';
 import AuthView from './components/AuthView';
 import MapWorkspace from './components/MapWorkspace';
 import RoutePlanner from './components/RoutePlanner';
 import RouteAnalytics from './components/RouteAnalytics';
 import SettingsModal from './components/SettingsModal';
+import { PixelLogo } from './components/PixelScene';
 import { activityLabel, scoreMeta } from './constants';
 
 export default function App() {
@@ -94,11 +95,11 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <div className="brand-badge">
-            <Wind size={18} />
+            <PixelLogo size={20} />
           </div>
           <div>
-            <div>AeroRoute</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
+            <div className="pixel-font" style={{ fontSize: 16 }}>AeroRoute</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
               Clean-Air Travel & Forecasting
             </div>
           </div>
@@ -242,7 +243,7 @@ export default function App() {
                   {selectedCandidate.distanceKm} km • ~{selectedCandidate.durationMin} min • {selectedCandidate.advice}
                 </div>
               </div>
-              <div style={{ fontSize: 12.5, color: '#6ee7b7' }}>
+              <div style={{ fontSize: 12.5, color: '#be185d', fontWeight: 700 }}>
                 Click <strong>Save & Open</strong> on your favorite option in the left panel to track its 15-min forecast.
               </div>
             </div>

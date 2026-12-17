@@ -53,8 +53,8 @@ export default function SettingsModal({ user, onSaved, onClose }) {
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Bell size={18} color="#10b981" />
-            <h3 style={{ margin: 0 }}>Alerts & Profile Settings</h3>
+            <Bell size={18} color="#ff2e8b" />
+            <h3 className="pixel-font" style={{ margin: 0, fontSize: 16 }}>Alerts & Profile</h3>
           </div>
           <button type="button" className="btn btn-sm" onClick={onClose}>
             <X size={14} />
@@ -110,7 +110,7 @@ export default function SettingsModal({ user, onSaved, onClose }) {
               step={5}
               value={form.alertThreshold}
               onChange={(e) => setForm({ ...form, alertThreshold: Number(e.target.value) })}
-              style={{ width: '100%', accentColor: '#10b981' }}
+              style={{ width: '100%', accentColor: '#ff2e8b' }}
             />
           </div>
 
@@ -140,7 +140,7 @@ export default function SettingsModal({ user, onSaved, onClose }) {
           </div>
 
           {msg && (
-            <div style={{ fontSize: 12.5, color: '#6ee7b7', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 12.5, color: '#047857', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
               <CheckCircle2 size={14} /> {msg}
             </div>
           )}
@@ -150,16 +150,16 @@ export default function SettingsModal({ user, onSaved, onClose }) {
           </button>
         </form>
 
-        <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+        <div style={{ marginTop: 18, borderTop: '2px solid var(--border-muted)', paddingTop: 14 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <strong style={{ fontSize: 13 }}>Recent Notification Log</strong>
-            <span style={{ fontSize: 11, color: smtpConfigured ? '#6ee7b7' : '#fcd34d' }}>
+            <span style={{ fontSize: 11, fontWeight: 700, color: smtpConfigured ? '#047857' : '#b45309' }}>
               {smtpConfigured ? 'SMTP Active' : 'SMTP Not Configured (In-App Log Only)'}
             </span>
           </div>
           {logs.length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              No alerts triggered yet. Click "Test Email Alert" on any route to preview.
+              No alerts triggered yet. Click "Email Alert" on any route to preview.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 180, overflowY: 'auto' }}>
@@ -169,14 +169,14 @@ export default function SettingsModal({ user, onSaved, onClose }) {
                   style={{
                     fontSize: 12,
                     padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-elevated)',
-                    border: '1px solid var(--border)',
+                    borderRadius: 9,
+                    background: '#fff5fa',
+                    border: '1.5px solid #18181b',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <strong>{l.routeName}</strong>
-                    <span style={{ color: '#6ee7b7' }}>Best {l.bestTime} (Score {l.score})</span>
+                    <span style={{ color: '#be185d', fontWeight: 700 }}>Best {l.bestTime} (Score {l.score})</span>
                   </div>
                   <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>
                     {l.status} • {l.message}
