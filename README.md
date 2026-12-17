@@ -19,17 +19,3 @@ Clean-air route planner and 15-minute pollution forecasting platform for **commu
    npm run dev:client
    ```
 
-## Deployment
-
-### Option 1: Docker / Docker Compose (Includes MongoDB)
-```bash
-docker compose up --build -d
-```
-The unified app + API will listen on `http://localhost:5000` with healthcheck at `/api/health`.
-
-### Option 2: Render (One-Click Blueprint)
-Push this repository to GitHub and connect it via `render.yaml`. Set `MONGO_URI` (e.g., MongoDB Atlas) and optional `TOMTOM_KEY` / SMTP credentials in Render's environment dashboard. Express automatically serves the built React app from `client/dist`.
-
-### Option 3: Split Frontend + Backend (Vercel + Render/Railway)
-- Deploy `server/` with `npm start` and set `CORS_ORIGIN` to your frontend URL.
-- Deploy `client/` with `npm run build` and set `VITE_API_URL=https://<your-api-host>/api`.
