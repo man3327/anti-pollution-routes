@@ -7,11 +7,16 @@ const Route = require('../models/Route');
 const Score = require('../models/Score');
 const NotificationLog = require('../models/NotificationLog');
 const { signToken, requireAuth } = require('../middleware/auth');
+const { schemas, validateBody, validateQuery } = require('../middleware/validate');
+const { authLimiter, discoveryLimiter, apiLimiter } = require('../middleware/rateLimit');
 const { ACTIVITY_PROFILES, scoreCategory, getActivityAdvice } = require('../engine/scoring');
 const { getPointTelemetry, discoverRoutes, discoverLoops, getCacheStats } = require('../engine/providers');
 const { slotTable, forecast, multiDaySummary, backfillRouteScores } = require('../workers/forecast');
 const { scoreRoute, getStatus } = require('../workers/scheduler');
 const { isSmtpConfigured, sendBestTime } = require('../notify/mailer');
+const eventBus = require('../utils/eventBus');
+
+router.use(apiLimiter);
 
 const wrap = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch((e) => {
@@ -30,7 +35,6 @@ const sanitizeUser = (u) => ({
   tzOffsetMin: u.tzOffsetMin ?? 330,
 });
 
-// Health check for deployments (Render, Docker, Railway, Fly)
 router.get('/health', (_req, res) => {
   const dbReady = mongoose.connection.readyState === 1;
   res.status(dbReady ? 200 : 503).json({
@@ -43,14 +47,36 @@ router.get('/health', (_req, res) => {
   });
 });
 
-// Auth endpoints
-router.post('/auth/register', wrap(async (req, res) => {
-  const email = (req.body.email || '').trim().toLowerCase();
-  const password = req.body.password || '';
-  const name = (req.body.name || '').trim();
-  if (!email || !password || password.length < 6) {
-    return res.status(400).json({ error: 'Valid email and password (min 6 chars) are required' });
-  }
+// Server-Sent Events stream for real-time 15-minute cycle completion notifications
+router.get('/events', requireAuth, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  const send = (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  send('connected', { userId: req.user._id.toString(), ts: new Date().toISOString() });
+
+  const onCycle = (payload) => send('cycle:completed', payload);
+  eventBus.on('cycle:completed', onCycle);
+
+  const heartbeat = setInterval(() => {
+    res.write(': ping\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    eventBus.off('cycle:completed', onCycle);
+    res.end();
+  });
+});
+
+router.post('/auth/register', authLimiter, validateBody(schemas.register), wrap(async (req, res) => {
+  const email = req.body.email.trim().toLowerCase();
+  const { password, name, preferredActivity, tzOffsetMin } = req.body;
 
   let existing = await User.findOne({ email }).select('+passwordHash');
   const passwordHash = await bcrypt.hash(password, 10);
@@ -59,36 +85,31 @@ router.post('/auth/register', wrap(async (req, res) => {
     if (existing.passwordHash) {
       return res.status(409).json({ error: 'Account already exists. Please sign in.' });
     }
-    // Claim legacy passwordless MVP account
     existing.passwordHash = passwordHash;
     if (name) existing.name = name;
-    if (req.body.preferredActivity) existing.preferredActivity = req.body.preferredActivity;
-    if (typeof req.body.tzOffsetMin === 'number') existing.tzOffsetMin = req.body.tzOffsetMin;
+    if (preferredActivity) existing.preferredActivity = preferredActivity;
+    if (typeof tzOffsetMin === 'number') existing.tzOffsetMin = tzOffsetMin;
     await existing.save();
   } else {
     existing = await User.create({
       name: name || email.split('@')[0],
       email,
       passwordHash,
-      preferredActivity: req.body.preferredActivity || 'commute',
-      tzOffsetMin: typeof req.body.tzOffsetMin === 'number' ? req.body.tzOffsetMin : 330,
+      preferredActivity: preferredActivity || 'commute',
+      tzOffsetMin: typeof tzOffsetMin === 'number' ? tzOffsetMin : 330,
     });
   }
 
   res.status(201).json({ token: signToken(existing), user: sanitizeUser(existing) });
 }));
 
-router.post('/auth/login', wrap(async (req, res) => {
-  const email = (req.body.email || '').trim().toLowerCase();
-  const password = req.body.password || '';
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
-  }
+router.post('/auth/login', authLimiter, validateBody(schemas.login), wrap(async (req, res) => {
+  const email = req.body.email.trim().toLowerCase();
+  const { password } = req.body;
 
   const user = await User.findOne({ email }).select('+passwordHash');
   if (!user) return res.status(401).json({ error: 'Invalid email or password' });
 
-  // Upgrade legacy email-only user seamlessly if they have no password set yet
   if (!user.passwordHash) {
     user.passwordHash = await bcrypt.hash(password, 10);
     await user.save();
@@ -100,7 +121,7 @@ router.post('/auth/login', wrap(async (req, res) => {
   res.json({ token: signToken(user), user: sanitizeUser(user) });
 }));
 
-router.post('/auth/demo', wrap(async (req, res) => {
+router.post('/auth/demo', authLimiter, validateBody(schemas.demo), wrap(async (req, res) => {
   const email = 'demo@aeroroute.local';
   let user = await User.findOne({ email });
   if (!user) {
@@ -113,7 +134,6 @@ router.post('/auth/demo', wrap(async (req, res) => {
     });
   }
 
-  // Seed one sample route with real loop geometry if demo user has none
   const count = await Route.countDocuments({ user: user._id });
   if (count === 0) {
     const center = { lat: 28.6139, lng: 77.2090, label: 'India Gate Lawn' };
@@ -128,7 +148,7 @@ router.post('/auth/demo', wrap(async (req, res) => {
         sampleDur = loops[0].durationMin;
       }
     } catch {
-      // fall back to center coordinates if OSRM is unreachable
+      // Keep center point fallback if OSRM is unavailable
     }
     const sample = await Route.create({
       user: user._id,
@@ -158,7 +178,7 @@ router.get('/auth/me', requireAuth, (req, res) => {
   res.json({ user: sanitizeUser(req.user) });
 });
 
-router.patch('/auth/me', requireAuth, wrap(async (req, res) => {
+router.patch('/auth/me', requireAuth, validateBody(schemas.updateProfile), wrap(async (req, res) => {
   const allowed = ['name', 'notify', 'preferredActivity', 'alertThreshold', 'preferredWindow', 'tzOffsetMin'];
   allowed.forEach((k) => {
     if (req.body[k] !== undefined) req.user[k] = req.body[k];
@@ -167,13 +187,11 @@ router.patch('/auth/me', requireAuth, wrap(async (req, res) => {
   res.json({ user: sanitizeUser(req.user) });
 }));
 
-// Activity profiles metadata
 router.get('/activities', (_req, res) => {
   res.json(ACTIVITY_PROFILES);
 });
 
-// Place search / Geocoding proxy (Nominatim OpenStreetMap, forced English labels)
-router.get('/geocode', wrap(async (req, res) => {
+router.get('/geocode', discoveryLimiter, wrap(async (req, res) => {
   const q = (req.query.q || '').trim();
   if (q.length < 2) return res.json([]);
   const { data } = await axios.get('https://nominatim.openstreetmap.org/search', {
@@ -190,44 +208,30 @@ router.get('/geocode', wrap(async (req, res) => {
   );
 }));
 
-// Live GPS point telemetry while traveling
-router.get('/telemetry', requireAuth, wrap(async (req, res) => {
-  const lat = Number(req.query.lat);
-  const lng = Number(req.query.lng);
-  const activity = req.query.activity || req.user.preferredActivity || 'commute';
-  if (Number.isNaN(lat) || Number.isNaN(lng)) {
-    return res.status(400).json({ error: 'Valid lat and lng query params required' });
-  }
-  const snap = await getPointTelemetry(lat, lng, activity);
-  res.json(snap);
+router.get('/telemetry', requireAuth, discoveryLimiter, validateQuery(schemas.telemetryQuery), wrap(async (req, res) => {
+  const { lat, lng, activity } = req.validatedQuery;
+  const resolvedActivity = activity || req.user.preferredActivity || 'commute';
+  res.json(await getPointTelemetry(lat, lng, resolvedActivity));
 }));
 
-// Smart Route Discovery: compare corridors between A and B
-router.post('/discover/routes', requireAuth, wrap(async (req, res) => {
-  const { origin, destination, activity = 'commute', preferLongClean = false } = req.body;
-  if (!origin?.lat || !origin?.lng || !destination?.lat || !destination?.lng) {
-    return res.status(400).json({ error: 'Origin and destination coordinates are required' });
-  }
+router.post('/discover/routes', requireAuth, discoveryLimiter, validateBody(schemas.discoverRoutes), wrap(async (req, res) => {
+  const { origin, destination, activity, preferLongClean } = req.body;
   const routes = await discoverRoutes({ origin, destination, activity, preferLongClean });
   res.json({ activity, preferLongClean, routes });
 }));
 
-// Clean-air Loop Generator for Morning Walkers, Casual Runners, and Cyclists
-router.post('/discover/loops', requireAuth, wrap(async (req, res) => {
-  const { center, activity = 'walking', distanceKm = 3 } = req.body;
-  if (!center?.lat || !center?.lng) {
-    return res.status(400).json({ error: 'Center coordinate is required' });
-  }
-  const loops = await discoverLoops({
-    center,
-    activity,
-    distanceKm: Math.max(1, Math.min(25, Number(distanceKm) || 3)),
-  });
+router.post('/discover/loops', requireAuth, discoveryLimiter, validateBody(schemas.discoverLoops), wrap(async (req, res) => {
+  const { center, activity, distanceKm } = req.body;
+  const loops = await discoverLoops({ center, activity, distanceKm });
   res.json({ activity, loops });
 }));
 
-// Helper to verify route ownership
 const loadUserRoute = async (routeId, userId) => {
+  if (!mongoose.isValidObjectId(routeId)) {
+    const err = new Error('Invalid route id');
+    err.status = 400;
+    throw err;
+  }
   const route = await Route.findOne({ _id: routeId, user: userId });
   if (!route) {
     const err = new Error('Route not found');
@@ -237,7 +241,6 @@ const loadUserRoute = async (routeId, userId) => {
   return route;
 };
 
-// Monitored Routes CRUD
 router.get('/routes', requireAuth, wrap(async (req, res) => {
   const routes = await Route.find({ user: req.user._id }).sort({ createdAt: -1 }).lean();
   const enriched = await Promise.all(
@@ -258,7 +261,7 @@ router.get('/routes', requireAuth, wrap(async (req, res) => {
   res.json(enriched);
 }));
 
-router.post('/routes', requireAuth, wrap(async (req, res) => {
+router.post('/routes', requireAuth, validateBody(schemas.createRoute), wrap(async (req, res) => {
   const activity = req.body.activity || req.user.preferredActivity || 'commute';
   let geometry = Array.isArray(req.body.geometry) ? req.body.geometry : [];
   let distanceKm = req.body.distanceKm ?? null;
@@ -277,11 +280,11 @@ router.post('/routes', requireAuth, wrap(async (req, res) => {
         if (durationMin == null) durationMin = discovered[0].durationMin;
       }
     } catch {
-      // keep direct endpoints if OSRM lookup fails
+      // Fall back to direct endpoints if OSRM lookup fails
     }
   }
 
-  const payload = {
+  const route = await Route.create({
     user: req.user._id,
     name: req.body.name,
     activity,
@@ -291,9 +294,8 @@ router.post('/routes', requireAuth, wrap(async (req, res) => {
     distanceKm,
     durationMin,
     isLoop: Boolean(req.body.isLoop),
-  };
+  });
 
-  const route = await Route.create(payload);
   let firstScore = null;
   let scoreError = null;
   let backfilled = 0;
@@ -314,7 +316,7 @@ router.post('/routes', requireAuth, wrap(async (req, res) => {
   res.status(201).json({ route, firstScore, backfilled, scoreError });
 }));
 
-router.patch('/routes/:id', requireAuth, wrap(async (req, res) => {
+router.patch('/routes/:id', requireAuth, validateBody(schemas.updateRoute), wrap(async (req, res) => {
   const route = await loadUserRoute(req.params.id, req.user._id);
   if (req.body.name) route.name = req.body.name.trim();
   if (req.body.activity && ACTIVITY_PROFILES[req.body.activity]) {
@@ -331,7 +333,6 @@ router.delete('/routes/:id', requireAuth, wrap(async (req, res) => {
   res.sendStatus(204);
 }));
 
-// Route Scores, 15-min Slots & Multi-Day Forecasts
 router.get('/routes/:id/latest', requireAuth, wrap(async (req, res) => {
   const route = await loadUserRoute(req.params.id, req.user._id);
   const latest = await Score.findOne({ route: route._id }).sort({ ts: -1 }).lean();
@@ -372,7 +373,6 @@ router.get('/routes/:id/forecast/summary', requireAuth, wrap(async (req, res) =>
   res.json(await multiDaySummary(route._id, req.user.tzOffsetMin, activity));
 }));
 
-// Notification logs & test alert
 router.get('/notifications', requireAuth, wrap(async (req, res) => {
   const logs = await NotificationLog.find({ user: req.user._id })
     .sort({ createdAt: -1 })

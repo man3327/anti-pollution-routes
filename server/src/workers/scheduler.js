@@ -6,6 +6,7 @@ const { computeScore, computeAllActivityScores } = require('../engine/scoring');
 const { forecast, best, slotOf } = require('./forecast');
 const { sendBestTime } = require('../notify/mailer');
 const { mapWithConcurrency } = require('../utils/concurrency');
+const eventBus = require('../utils/eventBus');
 
 const WORKER_CONCURRENCY = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 5));
 
@@ -128,6 +129,12 @@ const runCycle = async () => {
     state.lastCycleRoutes = summary.total;
     state.lastSucceeded = summary.succeeded;
     state.lastFailed = summary.failed;
+    eventBus.emit('cycle:completed', {
+      at: state.lastRunAt,
+      durationMs: state.lastDurationMs,
+      total: summary.total,
+      succeeded: summary.succeeded,
+    });
     console.log(
       `Cycle done in ${state.lastDurationMs}ms: ${summary.succeeded}/${summary.total} routes (concurrency=${WORKER_CONCURRENCY})`
     );

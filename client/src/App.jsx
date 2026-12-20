@@ -57,6 +57,21 @@ export default function App() {
     loadRoutes();
   }, [loadRoutes]);
 
+  // Subscribe to Server-Sent Events so open dashboards auto-update after every 15-min cycle
+  useEffect(() => {
+    if (!user) return;
+    const token = localStorage.getItem('aeroroute_token');
+    if (!token || typeof EventSource === 'undefined') return;
+
+    const base = api.defaults.baseURL || '/api';
+    const url = `${base.replace(/\/$/, '')}/events?token=${encodeURIComponent(token)}`;
+    const es = new EventSource(url);
+    es.addEventListener('cycle:completed', () => {
+      loadRoutes();
+    });
+    return () => es.close();
+  }, [user, loadRoutes]);
+
   const handleMapPicked = useCallback(
     (pt) => {
       if (pickTarget === 'origin') setOrigin(pt);

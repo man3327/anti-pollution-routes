@@ -1,12 +1,29 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { computeScore, computeAllActivityScores, scoreCategory } = require('../src/engine/scoring');
 const { slotOf, build, best } = require('../src/workers/forecast');
 const { haversineKm, samplePoints, getTraffic, getCacheStats } = require('../src/engine/providers');
 const { SpatialGridCache, toGridKey } = require('../src/engine/spatialCache');
 const { mapWithConcurrency } = require('../src/utils/concurrency');
 const { processRoutesBatch } = require('../src/workers/scheduler');
+const { signToken } = require('../src/middleware/auth');
+const { createApp } = require('../src/app');
+const User = require('../src/models/User');
 const apiRouter = require('../src/routes/api');
+
+const withTestServer = async (fn) => {
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+};
 
 test('scoring engine produces bounded activity-aware scores', () => {
   const clean = computeScore({ aqi: 18, pm25: 5, no2: 8, delayRatio: 1.0, wind: 4, rain: 0, activity: 'walking' });
@@ -152,4 +169,64 @@ test('mapWithConcurrency & processRoutesBatch enforce max concurrency and isolat
     notifier: async () => {},
   });
   assert.deepEqual(summary, { total: 3, succeeded: 2, failed: 1 });
+});
+
+test('HTTP integration: Zod validation, auth guard, security headers, and ObjectId check', async () => {
+  await withTestServer(async (baseUrl) => {
+    // 1. Security headers + health shape
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.ok(healthRes.headers.get('x-content-type-options') === 'nosniff');
+    const healthBody = await healthRes.json();
+    assert.ok(healthBody.cache && healthBody.scheduler);
+
+    // 2. Activities metadata endpoint
+    const actRes = await fetch(`${baseUrl}/api/activities`);
+    assert.equal(actRes.status, 200);
+    const acts = await actRes.json();
+    assert.ok(acts.cycling && acts.walking && acts.running && acts.commute);
+
+    // 3. Zod validation rejects invalid register payload before hitting DB
+    const badReg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email', password: '123' }),
+    });
+    assert.equal(badReg.status, 400);
+    const badRegBody = await badReg.json();
+    assert.ok(badRegBody.error.includes('email'));
+
+    // 4. Protected routes require valid JWT
+    const unauth = await fetch(`${baseUrl}/api/routes`);
+    assert.equal(unauth.status, 401);
+
+    // 5. Authenticated request with invalid route ObjectId returns 400 (stub User.findById)
+    const origFindById = User.findById;
+    User.findById = async () => ({
+      _id: '507f1f77bcf86cd799439011',
+      email: 'test@example.com',
+      preferredActivity: 'cycling',
+    });
+    try {
+      const token = signToken({ _id: '507f1f77bcf86cd799439011', email: 'test@example.com' });
+      const badIdRes = await fetch(`${baseUrl}/api/routes/not-an-id/slots`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(badIdRes.status, 400);
+
+      const badDiscoverRes = await fetch(`${baseUrl}/api/discover/routes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          origin: { lat: 999, lng: 77 },
+          destination: { lat: 28.6, lng: 77.2 },
+        }),
+      });
+      assert.equal(badDiscoverRes.status, 400);
+    } finally {
+      User.findById = origFindById;
+    }
+  });
 });

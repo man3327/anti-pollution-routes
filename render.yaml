@@ -3,7 +3,7 @@ services:
     name: anti-pollution-routes
     runtime: node
     plan: free
-    buildCommand: npm --prefix client install && npm --prefix client run build && npm --prefix server install
+    buildCommand: npm --prefix client ci --include=dev && npm --prefix client run build && npm --prefix server ci --omit=dev
     startCommand: npm --prefix server start
     healthCheckPath: /api/health
     envVars:
@@ -23,5 +23,7 @@ services:
         sync: false
       - key: TZ_OFFSET_MIN
         value: "330"
+      - key: WORKER_CONCURRENCY
+        value: "5"
       - key: RUN_ON_BOOT
         value: "true"
