@@ -346,12 +346,25 @@ router.get('/routes/:id/latest', requireAuth, wrap(async (req, res) => {
 
 router.post('/routes/:id/refresh', requireAuth, wrap(async (req, res) => {
   const route = await loadUserRoute(req.params.id, req.user._id);
-  const doc = await scoreRoute(route);
-  res.json({
-    ...doc.toObject(),
-    category: scoreCategory(doc.score),
-    advice: getActivityAdvice(doc.score, route.activity, doc),
-  });
+  try {
+    const doc = await scoreRoute(route);
+    return res.json({
+      ...doc.toObject(),
+      category: scoreCategory(doc.score),
+      advice: getActivityAdvice(doc.score, route.activity, doc),
+    });
+  } catch (err) {
+    const latest = await Score.findOne({ route: route._id }).sort({ ts: -1 }).lean();
+    if (latest) {
+      return res.json({
+        ...latest,
+        staleFallback: true,
+        category: scoreCategory(latest.score),
+        advice: getActivityAdvice(latest.score, route.activity, latest),
+      });
+    }
+    throw err;
+  }
 }));
 
 router.get('/routes/:id/slots', requireAuth, wrap(async (req, res) => {

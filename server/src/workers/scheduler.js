@@ -1,7 +1,7 @@
 const cron = require('node-cron');
 const Route = require('../models/Route');
 const Score = require('../models/Score');
-const { getAqi, getWeather, getTraffic } = require('../engine/providers');
+const { getAqi, getWeather, getTraffic, samplePoints, prefetchAqiPoints } = require('../engine/providers');
 const { computeScore, computeAllActivityScores } = require('../engine/scoring');
 const { mapWithConcurrency } = require('../utils/concurrency');
 const eventBus = require('../utils/eventBus');
@@ -84,6 +84,7 @@ const runCycle = async () => {
   const t0 = Date.now();
   try {
     const routes = await Route.find();
+    await prefetchAqiPoints(routes.flatMap((r) => samplePoints(r, 3))).catch(() => {});
     const summary = await processRoutesBatch(routes);
     state.lastRunAt = new Date().toISOString();
     state.lastDurationMs = Date.now() - t0;

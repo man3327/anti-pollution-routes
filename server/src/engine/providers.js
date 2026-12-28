@@ -6,10 +6,11 @@ const { mapWithConcurrency } = require('../utils/concurrency');
 const HTTP_TIMEOUT = 10000;
 let warnedMissingTomTom = false;
 
-const aqiCache = new SpatialGridCache({ name: 'aqi', ttlMs: 15 * 60 * 1000, precision: 2 });
-const weatherCache = new SpatialGridCache({ name: 'wx', ttlMs: 15 * 60 * 1000, precision: 2 });
-const trafficCache = new SpatialGridCache({ name: 'traffic', ttlMs: 5 * 60 * 1000, precision: 2 });
-const osrmCache = new SpatialGridCache({ name: 'osrm', ttlMs: 15 * 60 * 1000, precision: 3 });
+const aqiCache = new SpatialGridCache({ name: 'aqi', ttlMs: 15 * 60 * 1000, staleIfErrorMs: 6 * 60 * 60 * 1000, precision: 2 });
+const weatherCache = new SpatialGridCache({ name: 'wx', ttlMs: 15 * 60 * 1000, staleIfErrorMs: 6 * 60 * 60 * 1000, precision: 2 });
+const trafficCache = new SpatialGridCache({ name: 'traffic', ttlMs: 5 * 60 * 1000, staleIfErrorMs: 60 * 60 * 1000, precision: 2 });
+const osrmCache = new SpatialGridCache({ name: 'osrm', ttlMs: 15 * 60 * 1000, staleIfErrorMs: 6 * 60 * 60 * 1000, precision: 3 });
+const timelineCache = new SpatialGridCache({ name: 'timeline', ttlMs: 30 * 60 * 1000, staleIfErrorMs: 12 * 60 * 60 * 1000, precision: 2 });
 
 const toRad = (d) => (d * Math.PI) / 180;
 
@@ -96,7 +97,11 @@ const prefetchAqiPoints = async (points) => {
 
 const getAqi = async (route) => {
   const pts = samplePoints(route, 3);
-  await prefetchAqiPoints(pts);
+  try {
+    await prefetchAqiPoints(pts);
+  } catch {
+    // Allow per-point stale cache fallback below if batch prefetch hits upstream rate limits
+  }
 
   const byGrid = new Map();
   for (const p of pts) {
@@ -133,24 +138,30 @@ const getAqi = async (route) => {
   };
 };
 
-const getWeather = async ({ lat, lng }) =>
-  weatherCache.getOrFetch(lat, lng, async () => {
-    const { data } = await axios.get('https://api.open-meteo.com/v1/forecast', {
-      params: {
-        latitude: lat,
-        longitude: lng,
-        current: 'wind_speed_10m,precipitation,temperature_2m',
-        wind_speed_unit: 'ms',
-      },
-      timeout: HTTP_TIMEOUT,
+const getWeather = async ({ lat, lng }) => {
+  try {
+    return await weatherCache.getOrFetch(lat, lng, async () => {
+      const { data } = await axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: lat,
+          longitude: lng,
+          current: 'wind_speed_10m,precipitation,temperature_2m',
+          wind_speed_unit: 'ms',
+        },
+        timeout: HTTP_TIMEOUT,
+      });
+      const c = data.current || {};
+      return {
+        wind: c.wind_speed_10m ?? 0,
+        rain: c.precipitation ?? 0,
+        temp: c.temperature_2m ?? 22,
+      };
     });
-    const c = data.current || {};
-    return {
-      wind: c.wind_speed_10m ?? 0,
-      rain: c.precipitation ?? 0,
-      temp: c.temperature_2m ?? 22,
-    };
-  });
+  } catch (e) {
+    console.warn('Weather API unavailable, using neutral dispersion fallback:', e.response?.status || e.message);
+    return { wind: 2.2, rain: 0, temp: 24 };
+  }
+};
 
 // Typical urban diurnal traffic proxy when TomTom key is unavailable or for forecast hours
 const estimateTrafficByHour = (hour, activity = 'commute') => {
@@ -227,41 +238,43 @@ const getPointTelemetry = async (lat, lng, activity = 'commute') => {
   };
 };
 
-// Fetch real Open-Meteo hourly history (past_days) + forecast (forecast_days) and interpolate into 15-min points
+// Fetch & cache Open-Meteo hourly history (past_days) + forecast (forecast_days) and interpolate into 15-min points
 const fetchOpenMeteoTimeline = async (route, { pastDays = 7, forecastDays = 5, tzOffsetMin = 330 } = {}) => {
   const mid = {
     lat: (route.origin.lat + route.destination.lat) / 2,
     lng: (route.origin.lng + route.destination.lng) / 2,
   };
 
-  const [aqRes, wxRes] = await Promise.all([
-    axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
-      params: {
-        latitude: mid.lat,
-        longitude: mid.lng,
-        hourly: 'us_aqi,pm2_5,pm10,nitrogen_dioxide',
-        past_days: pastDays,
-        forecast_days: forecastDays,
-        timezone: 'GMT',
-      },
-      timeout: HTTP_TIMEOUT,
-    }),
-    axios.get('https://api.open-meteo.com/v1/forecast', {
-      params: {
-        latitude: mid.lat,
-        longitude: mid.lng,
-        hourly: 'wind_speed_10m,precipitation,temperature_2m',
-        wind_speed_unit: 'ms',
-        past_days: pastDays,
-        forecast_days: forecastDays,
-        timezone: 'GMT',
-      },
-      timeout: HTTP_TIMEOUT,
-    }),
-  ]);
+  const cacheKey = `${toGridKey('tl', mid.lat, mid.lng, 2)}:${pastDays}:${forecastDays}`;
+  const { aqH, wxH } = await timelineCache.getOrFetchByKey(cacheKey, async () => {
+    const [aqRes, wxRes] = await Promise.all([
+      axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
+        params: {
+          latitude: mid.lat,
+          longitude: mid.lng,
+          hourly: 'us_aqi,pm2_5,pm10,nitrogen_dioxide',
+          past_days: pastDays,
+          forecast_days: forecastDays,
+          timezone: 'GMT',
+        },
+        timeout: HTTP_TIMEOUT,
+      }),
+      axios.get('https://api.open-meteo.com/v1/forecast', {
+        params: {
+          latitude: mid.lat,
+          longitude: mid.lng,
+          hourly: 'wind_speed_10m,precipitation,temperature_2m',
+          wind_speed_unit: 'ms',
+          past_days: pastDays,
+          forecast_days: forecastDays,
+          timezone: 'GMT',
+        },
+        timeout: HTTP_TIMEOUT,
+      }),
+    ]);
+    return { aqH: aqRes.data.hourly || {}, wxH: wxRes.data.hourly || {} };
+  });
 
-  const aqH = aqRes.data.hourly || {};
-  const wxH = wxRes.data.hourly || {};
   const times = aqH.time || [];
 
   const wxByTime = new Map();
@@ -635,12 +648,14 @@ const getCacheStats = () => ({
   weather: weatherCache.getStats(),
   traffic: trafficCache.getStats(),
   osrm: osrmCache.getStats(),
+  timeline: timelineCache.getStats(),
 });
 
 module.exports = {
   haversineKm,
   polylineDistanceKm,
   samplePoints,
+  prefetchAqiPoints,
   getAqi,
   getWeather,
   getTraffic,
