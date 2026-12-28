@@ -13,14 +13,16 @@ export default function SettingsModal({ user, onSaved, onClose }) {
     endHour: user.preferredWindow?.endHour ?? 21,
   });
   const [logs, setLogs] = useState([]);
-  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [emailProvider, setEmailProvider] = useState(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
     api.get('/notifications').then(({ data }) => {
       setLogs(data.logs || []);
-      setSmtpConfigured(Boolean(data.smtpConfigured));
+      setEmailConfigured(Boolean(data.emailConfigured));
+      setEmailProvider(data.emailProvider || null);
     }).catch(() => {});
   }, []);
 
@@ -153,8 +155,8 @@ export default function SettingsModal({ user, onSaved, onClose }) {
         <div style={{ marginTop: 18, borderTop: '2px solid var(--border-muted)', paddingTop: 14 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <strong style={{ fontSize: 13 }}>Recent Notification Log</strong>
-            <span style={{ fontSize: 11, fontWeight: 700, color: smtpConfigured ? '#047857' : '#b45309' }}>
-              {smtpConfigured ? 'SMTP Active' : 'SMTP Not Configured (In-App Log Only)'}
+            <span style={{ fontSize: 11, fontWeight: 700, color: emailConfigured ? '#047857' : '#b45309' }}>
+              {emailConfigured ? `Email API Active (${emailProvider})` : 'In-App Log Mode (Add RESEND_API_KEY for Emails)'}
             </span>
           </div>
           {logs.length === 0 ? (

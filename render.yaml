@@ -15,12 +15,10 @@ services:
         generateValue: true
       - key: TOMTOM_KEY
         sync: false
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_USER
+      - key: RESEND_API_KEY
         sync: false
-      - key: SMTP_PASS
-        sync: false
+      - key: EMAIL_FROM
+        value: AeroRoute <onboarding@resend.dev>
       - key: TZ_OFFSET_MIN
         value: "330"
       - key: WORKER_CONCURRENCY

@@ -9,7 +9,7 @@ const notificationLogSchema = new Schema({
   score: Number,
   status: {
     type: String,
-    enum: ['sent', 'skipped_no_smtp', 'failed'],
+    enum: ['sent', 'skipped_no_api_key', 'failed'],
     default: 'sent',
   },
   message: String,

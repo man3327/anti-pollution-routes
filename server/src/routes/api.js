@@ -13,7 +13,7 @@ const { ACTIVITY_PROFILES, scoreCategory, getActivityAdvice } = require('../engi
 const { getPointTelemetry, discoverRoutes, discoverLoops, getCacheStats } = require('../engine/providers');
 const { slotTable, forecast, multiDaySummary, backfillRouteScores } = require('../workers/forecast');
 const { scoreRoute, getStatus } = require('../workers/scheduler');
-const { isSmtpConfigured, sendBestTime } = require('../notify/mailer');
+const { isEmailConfigured, getEmailProvider, sendBestTime } = require('../notify/mailer');
 const eventBus = require('../utils/eventBus');
 
 router.use(apiLimiter);
@@ -42,7 +42,8 @@ router.get('/health', (_req, res) => {
     db: dbReady ? 'connected' : 'disconnected',
     scheduler: getStatus(),
     cache: getCacheStats(),
-    smtpConfigured: isSmtpConfigured(),
+    emailConfigured: isEmailConfigured(),
+    emailProvider: getEmailProvider(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -378,7 +379,11 @@ router.get('/notifications', requireAuth, wrap(async (req, res) => {
     .sort({ createdAt: -1 })
     .limit(20)
     .lean();
-  res.json({ smtpConfigured: isSmtpConfigured(), logs });
+  res.json({
+    emailConfigured: isEmailConfigured(),
+    emailProvider: getEmailProvider(),
+    logs,
+  });
 }));
 
 router.post('/routes/:id/notify-test', requireAuth, wrap(async (req, res) => {

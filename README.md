@@ -11,7 +11,7 @@ AeroRoute is a full-stack clean-air route discovery and pollution forecasting pl
 - **15-Minute Background Worker & 7-Day History**: A scheduled `node-cron` worker (`*/15 * * * *`) scores all monitored routes on snapped 15-minute boundaries (`96` daily intervals) and auto-backfills 7 days of historical 15-minute intervals when a route is saved.
 - **Multi-Day Predictive Forecasts**: Blends Open-Meteo multi-day hourly forecasts (`65%`) with historical same-weekday 15-minute slot averages (`35%`) across Today through `+4` days.
 - **Live GPS Travel & Route Simulation**: Interactive Leaflet map with browser `Geolocation.watchPosition()` auto-follow, real-time local AQI telemetry as the user moves, and a route-playback simulator (`1x` / `5x` / `15x`).
-- **Automated Clean-Window Email Alerts**: Sends Nodemailer notifications when an upcoming low-exposure slot falls within the user's preferred time window and score threshold, backed by a 30-day TTL `NotificationLog`.
+- **Automated Clean-Window Email Alerts**: Sends zero-SMTP HTTPS email notifications (via **Resend** or **Brevo** API) when an upcoming low-exposure slot falls within the user's preferred time window and score threshold, backed by a 30-day TTL `NotificationLog`.
 - **Real-Time Dashboard Sync (SSE)**: Streams `cycle:completed` events via Server-Sent Events (`/api/events`) so open sessions refresh automatically when the 15-minute worker completes.
 
 ---
@@ -45,7 +45,7 @@ AeroRoute is a full-stack clean-air route discovery and pollution forecasting pl
 ## Tech Stack
 
 - **Frontend**: React 19, Vite, Leaflet, Recharts, Lucide Icons, Axios
-- **Backend**: Node.js 22, Express 5, Mongoose 9, Zod, Helmet, express-rate-limit, node-cron, Nodemailer, JWT + bcryptjs
+- **Backend**: Node.js 22, Express 5, Mongoose 9, Zod, Helmet, express-rate-limit, node-cron, Resend/Brevo HTTPS Email API, JWT + bcryptjs
 - **Database**: MongoDB (indexed time-series `Score` collection + 30-day TTL `NotificationLog`)
 - **External APIs**: Open-Meteo Air Quality & Weather, TomTom Traffic Routing, OSRM, Nominatim Geocoding
 - **Deployment & CI**: Render (`render.yaml`), Docker & Docker Compose, GitHub Actions
@@ -56,7 +56,7 @@ AeroRoute is a full-stack clean-air route discovery and pollution forecasting pl
 
 | Method & Path | Description |
 |---|---|
-| `GET /api/health` | Database, scheduler, spatial cache metrics, and SMTP status |
+| `GET /api/health` | Database, scheduler, spatial cache metrics, and email API status |
 | `POST /api/auth/register` \| `/login` \| `/demo` | JWT auth and one-click demo explorer |
 | `GET` \| `PATCH /api/auth/me` | Read/update user profile, alert threshold, and time window |
 | `GET /api/geocode?q=...` | English-localized Nominatim place search |
@@ -82,7 +82,7 @@ AeroRoute is a full-stack clean-air route discovery and pollution forecasting pl
    Copy `server/.env.example` to `server/.env` and set:
    - `MONGO_URI` (local MongoDB or MongoDB Atlas connection string)
    - `JWT_SECRET` (strong random secret)
-   - Optional: `TOMTOM_KEY`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`
+   - Optional: `TOMTOM_KEY`, `RESEND_API_KEY` (or `BREVO_API_KEY`), `EMAIL_FROM`
 3. **Run in development**
    ```bash
    npm run dev:server
@@ -106,7 +106,7 @@ This repository includes a production-ready [render.yaml](render.yaml) blueprint
 3. Fill in the prompted environment variables:
    - `MONGO_URI` — your MongoDB Atlas connection string
    - `TOMTOM_KEY` *(optional)* — live road traffic delay ratios (falls back cleanly if omitted)
-   - `SMTP_USER` & `SMTP_PASS` *(optional)* — Gmail App Password or SMTP credentials for email alerts
+   - `RESEND_API_KEY` *(optional)* — single API key from [Resend](https://resend.com) for zero-SMTP HTTPS email alerts (or set `BREVO_API_KEY`)
 4. Render builds the client + server (`buildCommand`), starts `npm --prefix server start`, and monitors `/api/health`.
 
 ### Docker Alternative
