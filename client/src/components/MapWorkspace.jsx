@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Navigation, Play, Pause, RotateCcw, Radio, Compass } from 'lucide-react';
 import api from '../api';
@@ -104,11 +104,12 @@ export default function MapWorkspace({
       });
     };
 
+    const el = mapElRef.current;
     map.on('click', handler);
-    mapElRef.current.style.cursor = pickTarget ? 'crosshair' : '';
+    if (el) el.style.cursor = pickTarget ? 'crosshair' : '';
     return () => {
       map.off('click', handler);
-      if (mapElRef.current) mapElRef.current.style.cursor = '';
+      if (el) el.style.cursor = '';
     };
   }, [pickTarget, onMapPicked]);
 
@@ -195,7 +196,7 @@ export default function MapWorkspace({
   }, [activeRoute, candidates, selectedCandidateId, plannerOrigin, plannerDest, plannerCenter, travelMode, onSelectCandidate]);
 
   // Fetch live local pollution telemetry when position changes meaningfully
-  const fetchTelemetry = async (pt, force = false) => {
+  const fetchTelemetry = useCallback(async (pt, force = false) => {
     const prev = lastTelemetryPtRef.current;
     if (!force && prev && haversineKm(prev, pt) < 0.08) return;
     lastTelemetryPtRef.current = pt;
@@ -208,7 +209,7 @@ export default function MapWorkspace({
     } catch {
       // ignore transient telemetry network errors
     }
-  };
+  }, [activeRoute?.activity]);
 
   // Update traveler marker on map
   useEffect(() => {
@@ -270,7 +271,7 @@ export default function MapWorkspace({
         watchIdRef.current = null;
       }
     };
-  }, [travelMode, activeRoute?._id]);
+  }, [travelMode, activeRoute?._id, fetchTelemetry]);
 
   // Simulated route travel loop
   useEffect(() => {
@@ -281,7 +282,7 @@ export default function MapWorkspace({
       setLivePos(pt);
       fetchTelemetry(pt);
     }
-  }, [travelMode, simProgress, activeRoute]);
+  }, [travelMode, simProgress, activeRoute, fetchTelemetry]);
 
   useEffect(() => {
     if (travelMode !== 'sim' || !simPlaying) return;

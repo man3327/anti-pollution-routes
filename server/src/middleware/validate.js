@@ -28,15 +28,7 @@ const schemas = {
 
   updateProfile: z.object({
     name: z.string().trim().min(1).max(80).optional(),
-    notify: z.boolean().optional(),
     preferredActivity: activityEnum.optional(),
-    alertThreshold: z.coerce.number().min(0).max(100).optional(),
-    preferredWindow: z
-      .object({
-        startHour: z.coerce.number().int().min(0).max(23),
-        endHour: z.coerce.number().int().min(0).max(23),
-      })
-      .optional(),
     tzOffsetMin: z.coerce.number().int().min(-720).max(840).optional(),
   }),
 

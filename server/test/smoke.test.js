@@ -9,8 +9,6 @@ const { mapWithConcurrency } = require('../src/utils/concurrency');
 const { processRoutesBatch } = require('../src/workers/scheduler');
 const { signToken } = require('../src/middleware/auth');
 const { createApp } = require('../src/app');
-const { getEmailProvider, isEmailConfigured, sendBestTime } = require('../src/notify/mailer');
-const NotificationLog = require('../src/models/NotificationLog');
 const User = require('../src/models/User');
 const apiRouter = require('../src/routes/api');
 
@@ -97,7 +95,6 @@ test('API router mounts expected endpoints', () => {
     '/routes/:id/slots',
     '/routes/:id/forecast',
     '/routes/:id/forecast/summary',
-    '/routes/:id/notify-test',
   ]) {
     assert.ok(paths.includes(expected), `missing route ${expected}`);
   }
@@ -168,7 +165,6 @@ test('mapWithConcurrency & processRoutesBatch enforce max concurrency and isolat
     scorer: async (r) => {
       if (r._id === 'r2') throw new Error('transient');
     },
-    notifier: async () => {},
   });
   assert.deepEqual(summary, { total: 3, succeeded: 2, failed: 1 });
 });
@@ -231,46 +227,4 @@ test('HTTP integration: Zod validation, auth guard, security headers, and Object
       User.findById = origFindById;
     }
   });
-});
-
-test('HTTPS mailer detects Resend/Brevo keys and falls back to in-app log without crashing', async () => {
-  const prevResend = process.env.RESEND_API_KEY;
-  const prevBrevo = process.env.BREVO_API_KEY;
-  const origCreate = NotificationLog.create;
-
-  try {
-    delete process.env.RESEND_API_KEY;
-    delete process.env.BREVO_API_KEY;
-    assert.equal(getEmailProvider(), null);
-    assert.equal(isEmailConfigured(), false);
-
-    let savedDoc = null;
-    NotificationLog.create = async (doc) => {
-      savedDoc = doc;
-      return doc;
-    };
-    const log = await sendBestTime({
-      user: { _id: '507f1f77bcf86cd799439011', email: 'runner@example.com', name: 'Runner' },
-      route: { _id: '507f1f77bcf86cd799439012', name: 'Park Loop', activity: 'running' },
-      time: '06:15',
-      score: 21.5,
-      isTest: true,
-    });
-    assert.equal(log.status, 'skipped_no_api_key');
-    assert.equal(savedDoc.bestTime, '06:15');
-
-    process.env.RESEND_API_KEY = 're_test_123';
-    assert.equal(getEmailProvider(), 'resend');
-    assert.equal(isEmailConfigured(), true);
-
-    delete process.env.RESEND_API_KEY;
-    process.env.BREVO_API_KEY = 'xkeysib_test_123';
-    assert.equal(getEmailProvider(), 'brevo');
-  } finally {
-    NotificationLog.create = origCreate;
-    if (prevResend !== undefined) process.env.RESEND_API_KEY = prevResend;
-    else delete process.env.RESEND_API_KEY;
-    if (prevBrevo !== undefined) process.env.BREVO_API_KEY = prevBrevo;
-    else delete process.env.BREVO_API_KEY;
-  }
 });

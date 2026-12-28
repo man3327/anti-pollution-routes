@@ -12,7 +12,6 @@ import {
 import {
   RefreshCw,
   Trash2,
-  Mail,
   Sunrise,
   Sun,
   Sunset,
@@ -94,16 +93,6 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
     }
   };
 
-  const sendTestEmail = async () => {
-    setStatusMsg('Sending clean-window alert…');
-    try {
-      const { data } = await api.post(`/routes/${route._id}/notify-test`);
-      setStatusMsg(data.message || `Alert status: ${data.status}`);
-    } catch (e) {
-      setStatusMsg('Alert failed: ' + (e.response?.data?.error || e.message));
-    }
-  };
-
   const removeRoute = async () => {
     if (!window.confirm(`Delete "${route.name}"?`)) return;
     await api.delete(`/routes/${route._id}`);
@@ -153,9 +142,6 @@ export default function RouteAnalytics({ route, onRouteUpdated, onDeleted }) {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-sm btn-primary" onClick={refreshNow}>
             <RefreshCw size={13} /> Refresh
-          </button>
-          <button type="button" className="btn btn-sm" onClick={sendTestEmail}>
-            <Mail size={13} /> Email Alert
           </button>
           <button type="button" className="btn btn-sm btn-danger" onClick={removeRoute}>
             <Trash2 size={13} />

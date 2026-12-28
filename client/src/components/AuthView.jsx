@@ -147,9 +147,9 @@ export default function AuthView({ onAuthenticated }) {
                 <CalendarClock size={18} />
               </div>
               <div>
-                <strong style={{ fontSize: 14 }}>15-Min Auto Alerts</strong>
+                <strong style={{ fontSize: 14 }}>15-Min Forecasts</strong>
                 <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 3 }}>
-                  7-day history + multi-day forecast emails when air is cleanest.
+                  7-day history + multi-day predictions for cleanest travel times.
                 </div>
               </div>
             </div>

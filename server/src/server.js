@@ -13,7 +13,6 @@ const app = createApp();
       require('./models/Score').syncIndexes(),
       require('./models/User').syncIndexes(),
       require('./models/Route').syncIndexes(),
-      require('./models/NotificationLog').syncIndexes(),
     ]);
     scheduler.start();
     if (process.env.RUN_ON_BOOT === 'true') scheduler.runCycle();

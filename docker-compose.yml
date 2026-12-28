@@ -18,10 +18,8 @@ services:
       MONGO_URI: mongodb://mongo:27017/anti_pollution_routes
       JWT_SECRET: ${JWT_SECRET:-change-this-secret-in-production}
       TOMTOM_KEY: ${TOMTOM_KEY:-}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      BREVO_API_KEY: ${BREVO_API_KEY:-}
-      EMAIL_FROM: ${EMAIL_FROM:-AeroRoute <onboarding@resend.dev>}
       TZ_OFFSET_MIN: ${TZ_OFFSET_MIN:-330}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
       RUN_ON_BOOT: "true"
 
 volumes:

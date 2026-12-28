@@ -17,15 +17,12 @@ const routeSchema = new Schema({
   origin: point,
   destination: point,
   geometry: {
-    type: [[Number]], // [[lat, lng], ...]
+    type: [[Number]],
     default: [],
   },
   distanceKm: { type: Number, default: null },
   durationMin: { type: Number, default: null },
   isLoop: { type: Boolean, default: false },
-  lastNotifiedDate: String,
-  lastNotifiedScore: Number,
-  lastNotifiedTime: String,
 }, { timestamps: true });
 
 module.exports = model('Route', routeSchema);

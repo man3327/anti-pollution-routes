@@ -5,7 +5,6 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Route = require('../models/Route');
 const Score = require('../models/Score');
-const NotificationLog = require('../models/NotificationLog');
 const { signToken, requireAuth } = require('../middleware/auth');
 const { schemas, validateBody, validateQuery } = require('../middleware/validate');
 const { authLimiter, discoveryLimiter, apiLimiter } = require('../middleware/rateLimit');
@@ -13,7 +12,6 @@ const { ACTIVITY_PROFILES, scoreCategory, getActivityAdvice } = require('../engi
 const { getPointTelemetry, discoverRoutes, discoverLoops, getCacheStats } = require('../engine/providers');
 const { slotTable, forecast, multiDaySummary, backfillRouteScores } = require('../workers/forecast');
 const { scoreRoute, getStatus } = require('../workers/scheduler');
-const { isEmailConfigured, getEmailProvider, sendBestTime } = require('../notify/mailer');
 const eventBus = require('../utils/eventBus');
 
 router.use(apiLimiter);
@@ -28,10 +26,7 @@ const sanitizeUser = (u) => ({
   _id: u._id,
   name: u.name || u.email.split('@')[0],
   email: u.email,
-  notify: u.notify,
   preferredActivity: u.preferredActivity || 'commute',
-  alertThreshold: u.alertThreshold ?? 60,
-  preferredWindow: u.preferredWindow || { startHour: 5, endHour: 21 },
   tzOffsetMin: u.tzOffsetMin ?? 330,
 });
 
@@ -42,8 +37,6 @@ router.get('/health', (_req, res) => {
     db: dbReady ? 'connected' : 'disconnected',
     scheduler: getStatus(),
     cache: getCacheStats(),
-    emailConfigured: isEmailConfigured(),
-    emailProvider: getEmailProvider(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -180,7 +173,7 @@ router.get('/auth/me', requireAuth, (req, res) => {
 });
 
 router.patch('/auth/me', requireAuth, validateBody(schemas.updateProfile), wrap(async (req, res) => {
-  const allowed = ['name', 'notify', 'preferredActivity', 'alertThreshold', 'preferredWindow', 'tzOffsetMin'];
+  const allowed = ['name', 'preferredActivity', 'tzOffsetMin'];
   allowed.forEach((k) => {
     if (req.body[k] !== undefined) req.user[k] = req.body[k];
   });
@@ -372,33 +365,6 @@ router.get('/routes/:id/forecast/summary', requireAuth, wrap(async (req, res) =>
   const route = await loadUserRoute(req.params.id, req.user._id);
   const activity = req.query.activity || route.activity;
   res.json(await multiDaySummary(route._id, req.user.tzOffsetMin, activity));
-}));
-
-router.get('/notifications', requireAuth, wrap(async (req, res) => {
-  const logs = await NotificationLog.find({ user: req.user._id })
-    .sort({ createdAt: -1 })
-    .limit(20)
-    .lean();
-  res.json({
-    emailConfigured: isEmailConfigured(),
-    emailProvider: getEmailProvider(),
-    logs,
-  });
-}));
-
-router.post('/routes/:id/notify-test', requireAuth, wrap(async (req, res) => {
-  const route = await loadUserRoute(req.params.id, req.user._id);
-  const { best: bestSlot } = await forecast(route._id, 0, req.user.tzOffsetMin, route.activity);
-  const time = bestSlot?.time || '06:30';
-  const score = bestSlot?.score ?? 25;
-  const log = await sendBestTime({
-    user: req.user,
-    route,
-    time,
-    score,
-    isTest: true,
-  });
-  res.json(log);
 }));
 
 module.exports = router;

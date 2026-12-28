@@ -1,116 +1,108 @@
-# AeroRoute — Clean-Air Navigation & 15-Min Pollution Forecasting
+# AeroRoute — Anti-Pollution Route Planner
 
-AeroRoute is a full-stack clean-air route discovery and pollution forecasting platform for **commuters, cyclists, morning walkers, and casual runners**. Instead of optimizing purely for shortest distance or fastest travel time, AeroRoute evaluates real-time air quality, weather dispersion, and live road traffic to recommend cleaner corridors, scenic **"Long & Clean"** detours, and optimal 15-minute travel windows.
-
----
-
-## Key Features
-
-- **Activity-Aware Pollution Scoring (`0–100`)**: Combines Open-Meteo Air Quality (`us_aqi`, `pm2_5`, `pm10`, `nitrogen_dioxide`), Open-Meteo Weather (`wind_speed_10m`, `precipitation`, `temperature_2m`), and TomTom Traffic delay ratios with profile-specific weights for **Daily Commute**, **Cyclist**, **Morning Walk**, and **Casual Run**.
-- **Long & Clean Detours + Exercise Loops**: Queries OSRM for direct paths and wider low-traffic offset corridors, ranking options by pollution reduction (`% cleaner air • +X km scenic detour`). Also generates 4-direction **2–15 km Clean-Air Loops** around any GPS coordinate or map pin.
-- **15-Minute Background Worker & 7-Day History**: A scheduled `node-cron` worker (`*/15 * * * *`) scores all monitored routes on snapped 15-minute boundaries (`96` daily intervals) and auto-backfills 7 days of historical 15-minute intervals when a route is saved.
-- **Multi-Day Predictive Forecasts**: Blends Open-Meteo multi-day hourly forecasts (`65%`) with historical same-weekday 15-minute slot averages (`35%`) across Today through `+4` days.
-- **Live GPS Travel & Route Simulation**: Interactive Leaflet map with browser `Geolocation.watchPosition()` auto-follow, real-time local AQI telemetry as the user moves, and a route-playback simulator (`1x` / `5x` / `15x`).
-- **Automated Clean-Window Email Alerts**: Sends zero-SMTP HTTPS email notifications (via **Resend** or **Brevo** API) when an upcoming low-exposure slot falls within the user's preferred time window and score threshold, backed by a 30-day TTL `NotificationLog`.
-- **Real-Time Dashboard Sync (SSE)**: Streams `cycle:completed` events via Server-Sent Events (`/api/events`) so open sessions refresh automatically when the 15-minute worker completes.
+Most map apps only care about getting you from A to B as fast as possible. **AeroRoute** helps you figure out *which route* has the cleanest air and *what time of day* is best to go—whether you are commuting, cycling, taking a morning walk, or going for a run.
 
 ---
 
-## System Architecture & Engineering Highlights
+## What It Does
+
+- **Compares routes by air quality, not just distance**: When you search a start and destination, AeroRoute pulls multiple paths from OSRM (including wider, quieter detours under **Find long & clean scenic path**) and scores each one from `0` (cleanest) to `100` (worst).
+- **Tailored for cyclists, walkers, and runners**: Scores adjust based on your activity—for example, cycling and running weigh roadside exhaust (`NO₂`, traffic congestion) and `PM2.5` more heavily than driving. You can also generate **2–15 km Clean-Air Loops** around any point for morning walks or jogs.
+- **Tracks 15-minute intervals & upcoming days**: A background worker runs every 15 minutes (`*/15 * * * *`) to score saved routes using live air quality, weather, and traffic data. Newly saved routes automatically backfill the last 7 days so you immediately get a 96-slot daily breakdown and a 5-day outlook.
+- **Live GPS travel & route simulation**: Turn on **Live GPS Travel** to follow your position on the map and fetch local air quality as you move, or test any route ahead of time with **Simulate Route**.
+- **Auto-updating dashboard**: Open browser tabs stay in sync via Server-Sent Events (`/api/events`) whenever the 15-minute worker finishes a cycle.
+
+---
+
+## How It Works Under the Hood
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  React 19 + Vite Client (Leaflet Map, Recharts, SSE Live Sync)          │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │ HTTPS / JWT + SSE
-┌────────────────────────────────────▼────────────────────────────────────┐
-│  Express 5 API (Helmet, Trust Proxy, Rate Limiting, Zod Validation)     │
-│  ├── Routes & Auth (/api/auth/*, /api/discover/*, /api/routes/*)        │
-│  ├── SSE Event Bus (/api/events)                                        │
-│  └── Scoring Engine + 1km SpatialGridCache (LRU + TTL + Singleflight)   │
-└───────────┬────────────────────────┬────────────────────────┬───────────┘
-            │                        │                        │
-            ▼                        ▼                        ▼
-   MongoDB + Mongoose      15-Min Cron Worker Pool     External APIs
-   (Users, Routes,         (Bounded Concurrency = 5,   (Open-Meteo AQ/Wx,
-    96-Slot Scores, TTL)    Cycle Metrics & Alerts)     TomTom, OSRM, OSM)
+React + Leaflet Client ──(JWT + SSE)──▶ Express 5 API (Helmet, Rate Limit, Zod)
+                                              │
+                 ┌────────────────────────────┼────────────────────────────┐
+                 ▼                            ▼                            ▼
+            MongoDB                   15-Min Worker Pool           External APIs
+      (Users, Routes,            (Bounded Concurrency = 5,      (Open-Meteo AQI & Wx,
+       96-Slot Scores)            1.1 km SpatialGridCache)       TomTom, OSRM, OSM)
 ```
 
-- **~1.1 km Spatial Grid Caching + Singleflight Coalescing**: Coordinates snap to `0.01°` grid cells in [spatialCache.js](server/src/engine/spatialCache.js) with bounded LRU eviction (`2000` entries), `15 min` AQI/weather TTL (`5 min` traffic TTL), concurrent request coalescing (preventing cache stampedes), exponential-backoff retries, and stale-if-error fallback. Live hit/coalesce savings are exposed at `GET /api/health`.
-- **Bounded Worker Pool**: [concurrency.js](server/src/utils/concurrency.js) processes batch route scoring in [scheduler.js](server/src/workers/scheduler.js) with configurable `WORKER_CONCURRENCY` (`5` default) and per-route error isolation.
-- **Hardened API Layer**: Schema validation via **Zod** ([validate.js](server/src/middleware/validate.js)), tiered IP rate limiting via **express-rate-limit** ([rateLimit.js](server/src/middleware/rateLimit.js)), security headers via **Helmet**, JWT + `bcryptjs` authentication, and **GitHub Actions CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+- **Pollution Scoring (`server/src/engine/scoring.js`)**: Combines US AQI, PM2.5, PM10, and NO₂ with wind/rain dispersion and road traffic delay ratios (`travelTime / freeFlowTime`).
+- **1.1 km Spatial Grid Caching (`server/src/engine/spatialCache.js`)**: Coordinates snap to `0.01°` grid cells (~1.1 km) with an LRU cache, 15-minute TTL (5 minutes for traffic), and singleflight request coalescing so nearby routes reuse cached readings instead of hammering external APIs.
+- **Bounded Worker Pool (`server/src/utils/concurrency.js`)**: The 15-minute cron job processes saved routes in bounded concurrent batches (default `5`) with per-route error isolation.
+- **Security & Validation**: Passwords are hashed with `bcryptjs`, sessions use signed JWTs, payloads are validated with `zod`, endpoints have tiered `express-rate-limit` rules, and GitHub Actions runs tests + lint + build on every push.
 
 ---
 
-## Tech Stack
+## Running Locally
 
-- **Frontend**: React 19, Vite, Leaflet, Recharts, Lucide Icons, Axios
-- **Backend**: Node.js 22, Express 5, Mongoose 9, Zod, Helmet, express-rate-limit, node-cron, Resend/Brevo HTTPS Email API, JWT + bcryptjs
-- **Database**: MongoDB (indexed time-series `Score` collection + 30-day TTL `NotificationLog`)
-- **External APIs**: Open-Meteo Air Quality & Weather, TomTom Traffic Routing, OSRM, Nominatim Geocoding
-- **Deployment & CI**: Render (`render.yaml`), Docker & Docker Compose, GitHub Actions
+### Prerequisites
+- Node.js `>= 20.19`
+- A MongoDB connection string (local MongoDB or MongoDB Atlas)
 
----
-
-## API Overview
-
-| Method & Path | Description |
-|---|---|
-| `GET /api/health` | Database, scheduler, spatial cache metrics, and email API status |
-| `POST /api/auth/register` \| `/login` \| `/demo` | JWT auth and one-click demo explorer |
-| `GET` \| `PATCH /api/auth/me` | Read/update user profile, alert threshold, and time window |
-| `GET /api/geocode?q=...` | English-localized Nominatim place search |
-| `GET /api/telemetry?lat=...&lng=...` | Live single-point air quality & activity score for GPS travel |
-| `POST /api/discover/routes` | Compare direct and scenic "Long & Clean" corridors (`A → B`) |
-| `POST /api/discover/loops` | Generate & rank 4 directional loops for walkers, runners, cyclists |
-| `GET` \| `POST /api/routes` | List user routes or create a route with automatic 7-day backfill |
-| `POST /api/routes/:id/refresh` | Score live conditions immediately |
-| `GET /api/routes/:id/slots` | 96-slot 15-minute historical average & best time windows |
-| `GET /api/routes/:id/forecast` \| `/summary` | Multi-day 15-minute forecast (`days=0..4`) & 5-day outlook |
-| `GET /api/events` | SSE stream pushing `cycle:completed` updates to open clients |
-
----
-
-## Local Setup
-
+### Setup
 1. **Install dependencies**
    ```bash
    npm --prefix server install
    npm --prefix client install
    ```
-2. **Configure environment variables**
-   Copy `server/.env.example` to `server/.env` and set:
-   - `MONGO_URI` (local MongoDB or MongoDB Atlas connection string)
-   - `JWT_SECRET` (strong random secret)
-   - Optional: `TOMTOM_KEY`, `RESEND_API_KEY` (or `BREVO_API_KEY`), `EMAIL_FROM`
-3. **Run in development**
+2. **Create `server/.env`** (copy from `server/.env.example`):
+   ```env
+   PORT=5000
+   NODE_ENV=development
+   MONGO_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/anti_pollution_routes
+   JWT_SECRET=your_random_secret_here
+   TOMTOM_KEY=
+   TZ_OFFSET_MIN=330
+   RUN_ON_BOOT=true
+   WORKER_CONCURRENCY=5
+   CORS_ORIGIN=http://localhost:5173
+   ```
+   > `TOMTOM_KEY` is optional—without it, the app falls back cleanly to time-of-day traffic estimates.
+3. **Start backend & frontend** (in two terminals):
    ```bash
    npm run dev:server
    npm run dev:client
    ```
-4. **Run tests, lint & build**
+4. **Run tests & checks**:
    ```bash
-   npm --prefix server test
-   npm --prefix client run lint
-   npm --prefix client run build
+   npm test
+   npm run lint
+   npm run build
    ```
 
 ---
 
 ## Deploying to Render
 
-This repository includes a production-ready [render.yaml](render.yaml) blueprint where Express serves the compiled React app from `client/dist`:
+This repo includes a `render.yaml` blueprint that builds the React app into `client/dist` and serves both the frontend and API from one Express service:
 
-1. Push the repository to GitHub.
-2. In Render, choose **New + → Blueprint** and select your repository.
-3. Fill in the prompted environment variables:
-   - `MONGO_URI` — your MongoDB Atlas connection string
-   - `TOMTOM_KEY` *(optional)* — live road traffic delay ratios (falls back cleanly if omitted)
-   - `RESEND_API_KEY` *(optional)* — single API key from [Resend](https://resend.com) for zero-SMTP HTTPS email alerts (or set `BREVO_API_KEY`)
-4. Render builds the client + server (`buildCommand`), starts `npm --prefix server start`, and monitors `/api/health`.
+1. Push your code to GitHub.
+2. Make sure your MongoDB Atlas cluster allows network access (`0.0.0.0/0`) so Render can connect.
+3. On [Render](https://render.com), click **New + → Blueprint** and select this repository.
+4. Enter `MONGO_URI` (and `TOMTOM_KEY` if you have one) when prompted—`JWT_SECRET` is generated automatically.
+5. Click **Apply**. Render will build the client, install server production dependencies, start `npm --prefix server start`, and monitor `/api/health`.
 
-### Docker Alternative
+### Docker Option
 ```bash
 docker compose up --build -d
 ```
-Runs MongoDB + the unified app on `http://localhost:5000`.
+Runs MongoDB and the unified app on `http://localhost:5000`.
+
+---
+
+## Main API Endpoints
+
+| Method & Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | DB connection, scheduler status, and spatial cache stats |
+| `POST /api/auth/register` \| `/login` \| `/demo` | Account creation, sign-in, and one-click demo mode |
+| `GET` \| `PATCH /api/auth/me` | View or update profile & preferred activity |
+| `GET /api/geocode?q=...` | Place search powered by Nominatim (English labels) |
+| `GET /api/telemetry?lat=...&lng=...` | Live local AQI & score for GPS travel |
+| `POST /api/discover/routes` | Score direct and longer scenic corridors between A and B |
+| `POST /api/discover/loops` | Generate & rank 4 directional loops for walking, running, cycling |
+| `GET` \| `POST /api/routes` | List saved routes or create one with 7-day history backfill |
+| `POST /api/routes/:id/refresh` | Re-score a route on demand |
+| `GET /api/routes/:id/slots` | 96-slot 15-minute daily averages + best time windows |
+| `GET /api/routes/:id/forecast` \| `/summary` | Multi-day 15-minute forecast (`days=0..4`) |
+| `GET /api/events` | Real-time SSE stream for 15-minute worker updates |

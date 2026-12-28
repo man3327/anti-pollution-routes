@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, LogOut, Map as MapIcon, PlusCircle } from 'lucide-react';
+import { User, LogOut, Map as MapIcon, PlusCircle } from 'lucide-react';
 import api from './api';
 import AuthView from './components/AuthView';
 import MapWorkspace from './components/MapWorkspace';
@@ -125,7 +125,7 @@ export default function App() {
             <strong style={{ color: 'var(--text)' }}>{user.name || user.email}</strong>
           </span>
           <button type="button" className="btn btn-sm" onClick={() => setShowSettings(true)}>
-            <Bell size={13} /> Alerts & Profile
+            <User size={13} /> Profile
           </button>
           <button type="button" className="btn btn-sm" onClick={logout}>
             <LogOut size={13} /> Sign Out

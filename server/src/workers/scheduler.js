@@ -3,8 +3,6 @@ const Route = require('../models/Route');
 const Score = require('../models/Score');
 const { getAqi, getWeather, getTraffic } = require('../engine/providers');
 const { computeScore, computeAllActivityScores } = require('../engine/scoring');
-const { forecast, best, slotOf } = require('./forecast');
-const { sendBestTime } = require('../notify/mailer');
 const { mapWithConcurrency } = require('../utils/concurrency');
 const eventBus = require('../utils/eventBus');
 
@@ -31,7 +29,7 @@ const scoreRoute = async (route) => {
     getTraffic(route),
   ]);
   const delayRatio = numOr(rawDelayRatio, 1.0);
-  const ts = new Date(Math.floor(Date.now() / 900000) * 900000); // snap to 15 min
+  const ts = new Date(Math.floor(Date.now() / 900000) * 900000);
   const metrics = {
     aqi: numOr(aqiData.aqi, 50),
     pm25: aqiData.pm25,
@@ -64,45 +62,8 @@ const scoreRoute = async (route) => {
   });
 };
 
-const maybeNotify = async (route) => {
-  if (!route.user || !route.user.notify) return;
-  const tzOffset = route.user.tzOffsetMin ?? 330;
-  const today = new Date(Date.now() + tzOffset * 60000).toISOString().slice(0, 10);
-  if (route.lastNotifiedDate === today) return;
-
-  const nowSlot = slotOf(new Date(), tzOffset);
-  const startSlot = (route.user.preferredWindow?.startHour ?? 5) * 4;
-  const endSlot = Math.min(95, (route.user.preferredWindow?.endHour ?? 21) * 4 + 3);
-
-  const { table } = await forecast(route._id, 0, tzOffset, route.activity);
-  const b = best(table, Math.max(nowSlot + 1, startSlot), endSlot);
-  const threshold = route.user.alertThreshold ?? 100;
-
-  if (b && b.slot - nowSlot <= 2 && b.score <= threshold) {
-    await sendBestTime({
-      user: route.user,
-      route,
-      time: b.time,
-      score: b.score,
-    });
-    route.lastNotifiedDate = today;
-    route.lastNotifiedTime = b.time;
-    route.lastNotifiedScore = b.score;
-    await route.save();
-  }
-};
-
-const processRoute = async (r, scorer = scoreRoute, notifier = maybeNotify) => {
-  await scorer(r);
-  try {
-    await notifier(r);
-  } catch (e) {
-    console.error(`Notify failed for route ${r._id}:`, e.message);
-  }
-};
-
-const processRoutesBatch = async (routes, { concurrency = WORKER_CONCURRENCY, scorer = scoreRoute, notifier = maybeNotify } = {}) => {
-  const settled = await mapWithConcurrency(routes, concurrency, (r) => processRoute(r, scorer, notifier));
+const processRoutesBatch = async (routes, { concurrency = WORKER_CONCURRENCY, scorer = scoreRoute } = {}) => {
+  const settled = await mapWithConcurrency(routes, concurrency, (r) => scorer(r));
   let succeeded = 0;
   let failed = 0;
   settled.forEach((res, i) => {
@@ -122,7 +83,7 @@ const runCycle = async () => {
   state.lastError = null;
   const t0 = Date.now();
   try {
-    const routes = await Route.find().populate('user');
+    const routes = await Route.find();
     const summary = await processRoutesBatch(routes);
     state.lastRunAt = new Date().toISOString();
     state.lastDurationMs = Date.now() - t0;
