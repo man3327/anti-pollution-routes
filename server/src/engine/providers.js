@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { ACTIVITY_PROFILES, computeScore, computeAllActivityScores, scoreCategory, getActivityAdvice } = require('./scoring');
-const { SpatialGridCache, toGridKey } = require('./spatialCache');
+const { SpatialGridCache, toGridKey, withRetry } = require('./spatialCache');
 const { mapWithConcurrency } = require('../utils/concurrency');
 
 const HTTP_TIMEOUT = 10000;
@@ -9,6 +9,7 @@ let warnedMissingTomTom = false;
 const aqiCache = new SpatialGridCache({ name: 'aqi', ttlMs: 15 * 60 * 1000, precision: 2 });
 const weatherCache = new SpatialGridCache({ name: 'wx', ttlMs: 15 * 60 * 1000, precision: 2 });
 const trafficCache = new SpatialGridCache({ name: 'traffic', ttlMs: 5 * 60 * 1000, precision: 2 });
+const osrmCache = new SpatialGridCache({ name: 'osrm', ttlMs: 15 * 60 * 1000, precision: 3 });
 
 const toRad = (d) => (d * Math.PI) / 180;
 
@@ -56,10 +57,47 @@ const avg = (arr) => {
   return valid.reduce((a, c) => a + c, 0) / valid.length;
 };
 
+// Batch-fetch uncached ~1.1 km grid cells in a single Open-Meteo multi-coordinate request
+const prefetchAqiPoints = async (points) => {
+  const missingByKey = new Map();
+  for (const p of points) {
+    const key = aqiCache.keyFor(p.lat, p.lng);
+    if (aqiCache.getIfFresh(key) !== undefined || missingByKey.has(key)) continue;
+    missingByKey.set(key, p);
+  }
+  const missing = Array.from(missingByKey.entries());
+  if (!missing.length) return;
+
+  // Open-Meteo accepts comma-separated coordinates in one HTTP request
+  const chunkSize = 15;
+  for (let i = 0; i < missing.length; i += chunkSize) {
+    const chunk = missing.slice(i, i + chunkSize);
+    const lats = chunk.map(([, p]) => p.lat).join(',');
+    const lngs = chunk.map(([, p]) => p.lng).join(',');
+    const { data } = await withRetry(
+      () =>
+        axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
+          params: {
+            latitude: lats,
+            longitude: lngs,
+            current: 'us_aqi,pm2_5,pm10,nitrogen_dioxide',
+          },
+          timeout: HTTP_TIMEOUT,
+        }),
+      { retries: 2, baseDelayMs: 500 }
+    );
+    const rows = Array.isArray(data) ? data : [data];
+    chunk.forEach(([key], idx) => {
+      const current = rows[idx]?.current;
+      if (current) aqiCache.setByKey(key, current);
+    });
+  }
+};
+
 const getAqi = async (route) => {
   const pts = samplePoints(route, 3);
+  await prefetchAqiPoints(pts);
 
-  // Deduplicate sampled coordinates that fall inside the same ~1.1 km spatial grid cell
   const byGrid = new Map();
   for (const p of pts) {
     const key = aqiCache.keyFor(p.lat, p.lng);
@@ -67,7 +105,7 @@ const getAqi = async (route) => {
   }
   const uniquePts = Array.from(byGrid.values());
 
-  const settled = await mapWithConcurrency(uniquePts, 3, (p) =>
+  const settled = await mapWithConcurrency(uniquePts, 2, (p) =>
     aqiCache.getOrFetch(p.lat, p.lng, async () => {
       const { data } = await axios.get('https://air-quality-api.open-meteo.com/v1/air-quality', {
         params: {
@@ -85,7 +123,7 @@ const getAqi = async (route) => {
   const aqi = avg(results.map((r) => r.us_aqi));
   if (aqi === null) {
     const firstErr = settled.find((r) => r.status === 'rejected')?.reason;
-    throw new Error(firstErr?.message || 'AQI API returned no values');
+    throw firstErr || new Error('AQI API returned no values');
   }
   return {
     aqi: +aqi.toFixed(1),
@@ -289,20 +327,26 @@ const fetchOpenMeteoTimeline = async (route, { pastDays = 7, forecastDays = 5, t
 
 const osrmFetch = async (waypoints, profile = 'driving', alternatives = true) => {
   const coordStr = waypoints.map((p) => `${p.lng},${p.lat}`).join(';');
-  const url = `https://router.project-osrm.org/route/v1/${profile}/${coordStr}`;
-  const { data } = await axios.get(url, {
-    params: {
-      alternatives: alternatives ? 'true' : 'false',
-      overview: 'full',
-      geometries: 'geojson',
-      steps: 'false',
-    },
-    timeout: HTTP_TIMEOUT,
+  const cacheKey = `osrm:${profile}:${alternatives ? 'alt' : 'one'}:${waypoints
+    .map((p) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`)
+    .join(';')}`;
+
+  return osrmCache.getOrFetchByKey(cacheKey, async () => {
+    const url = `https://router.project-osrm.org/route/v1/${profile}/${coordStr}`;
+    const { data } = await axios.get(url, {
+      params: {
+        alternatives: alternatives ? 'true' : 'false',
+        overview: 'full',
+        geometries: 'geojson',
+        steps: 'false',
+      },
+      timeout: HTTP_TIMEOUT,
+    });
+    if (data.code !== 'Ok' || !data.routes?.length) {
+      throw new Error('OSRM returned no routes');
+    }
+    return data.routes;
   });
-  if (data.code !== 'Ok' || !data.routes?.length) {
-    throw new Error('OSRM returned no routes');
-  }
-  return data.routes;
 };
 
 const buildOffsetWaypoint = (origin, destination, sign = 1, factor = 0.18) => {
@@ -338,20 +382,18 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute', prefe
     }
   }
 
-  // Probe scenic / greenway detours (including wider detours for "long but clean" routes)
+  // Probe scenic / greenway detours (throttled to concurrency 2 to avoid OSRM bursts)
   if (haversineKm(origin, destination) > 0.4) {
-    const offsets = preferLongClean ? [0.22, -0.22, 0.45, -0.45] : [0.22, -0.22, 0.38];
-    await Promise.all(
-      offsets.map(async (factor) => {
-        try {
-          const wp = buildOffsetWaypoint(origin, destination, factor >= 0 ? 1 : -1, Math.abs(factor));
-          const alt = await osrmFetch([origin, wp, destination], 'driving', false);
-          if (alt[0]) rawRoutes.push(alt[0]);
-        } catch {
-          // ignore failed offset probe
-        }
-      })
-    );
+    const offsets = preferLongClean ? [0.24, -0.24, 0.42] : [0.22, -0.22];
+    await mapWithConcurrency(offsets, 2, async (factor) => {
+      try {
+        const wp = buildOffsetWaypoint(origin, destination, factor >= 0 ? 1 : -1, Math.abs(factor));
+        const alt = await osrmFetch([origin, wp, destination], 'driving', false);
+        if (alt[0]) rawRoutes.push(alt[0]);
+      } catch {
+        // ignore failed offset probe
+      }
+    });
   }
 
   // Deduplicate by approximate distance & point count
@@ -394,8 +436,13 @@ const discoverRoutes = async ({ origin, destination, activity = 'commute', prefe
 
   const minDistanceKm = Math.min(...candidates.map((c) => c.distanceKm));
 
+  // Pre-fetch weather + batch all candidate AQI coordinates in 1 Open-Meteo call
+  const [wx] = await Promise.all([
+    getWeather(origin),
+    prefetchAqiPoints(candidates.flatMap((c) => samplePoints(c, 3))).catch(() => {}),
+  ]);
+
   // Score every candidate corridor with bounded concurrency
-  const wx = await getWeather(origin);
   const scoredSettled = await mapWithConcurrency(candidates, 3, async (c, idx) => {
     const [aqiData, traffic] = await Promise.all([
       getAqi(c),
@@ -524,7 +571,7 @@ const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) =
   const wx = await getWeather(center);
   const trafficBase = estimateTrafficByHour(new Date().getHours(), activity);
 
-  const loopsSettled = await mapWithConcurrency(dirs, 2, async (d, idx) => {
+  const loopDraftsSettled = await mapWithConcurrency(dirs, 2, async (d, idx) => {
     let geometry = d.wps.map((p) => [p.lat, p.lng]);
     let distKm = +distanceKm.toFixed(2);
     try {
@@ -532,7 +579,6 @@ const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) =
         .catch(() => osrmFetch(d.wps, 'driving', false));
       if (res[0]) {
         const roadDistKm = +(res[0].distance / 1000).toFixed(2);
-        // Guard against river/highway detours producing huge loops (e.g. 44 km for a 4 km walk)
         if (roadDistKm <= distanceKm * 2.2) {
           geometry = res[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
           distKm = roadDistKm;
@@ -543,20 +589,28 @@ const discoverLoops = async ({ center, activity = 'walking', distanceKm = 3 }) =
     } catch {
       distKm = polylineDistanceKm(geometry);
     }
+    return { idx, name: d.name, geometry, distKm };
+  });
 
-    const routeLike = { origin: center, destination: center, geometry };
+  const loopDrafts = loopDraftsSettled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  await prefetchAqiPoints(
+    loopDrafts.flatMap((d) => samplePoints({ origin: center, destination: center, geometry: d.geometry }, 3))
+  ).catch(() => {});
+
+  const loopsSettled = await mapWithConcurrency(loopDrafts, 3, async (d) => {
+    const routeLike = { origin: center, destination: center, geometry: d.geometry };
     const aqiData = await getAqi(routeLike);
     const metrics = { ...aqiData, ...wx, delayRatio: trafficBase };
     const score = computeScore({ ...metrics, activity });
     return {
-      id: `loop-${idx + 1}`,
+      id: `loop-${d.idx + 1}`,
       label: d.name,
       isLoop: true,
       origin: center,
       destination: center,
-      geometry,
-      distanceKm: distKm,
-      durationMin: Math.max(5, Math.round((distKm / speedKmh) * 60)),
+      geometry: d.geometry,
+      distanceKm: d.distKm,
+      durationMin: Math.max(5, Math.round((d.distKm / speedKmh) * 60)),
       ...aqiData,
       ...wx,
       traffic: trafficBase,
@@ -580,6 +634,7 @@ const getCacheStats = () => ({
   aqi: aqiCache.getStats(),
   weather: weatherCache.getStats(),
   traffic: trafficCache.getStats(),
+  osrm: osrmCache.getStats(),
 });
 
 module.exports = {

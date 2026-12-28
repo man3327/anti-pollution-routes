@@ -7,6 +7,16 @@ const isTransientError = (err) => {
   return code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'ECONNABORTED';
 };
 
+const getRetryDelayMs = (err, attempt, baseDelayMs) => {
+  const retryAfter = Number(err?.response?.headers?.['retry-after']);
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(3500, retryAfter * 1000);
+  }
+  const base = err?.response?.status === 429 ? Math.max(baseDelayMs, 600) : baseDelayMs;
+  const jitter = Math.floor(Math.random() * 120);
+  return base * 2 ** attempt + jitter;
+};
+
 /**
  * Retry transient network / 429 / 5xx errors with exponential backoff + jitter.
  */
@@ -19,8 +29,7 @@ const withRetry = async (fn, { retries = 2, baseDelayMs = 250, onRetry } = {}) =
       lastErr = err;
       if (attempt === retries || !isTransientError(err)) throw err;
       if (onRetry) onRetry();
-      const jitter = Math.floor(Math.random() * 100);
-      await sleep(baseDelayMs * 2 ** attempt + jitter);
+      await sleep(getRetryDelayMs(err, attempt, baseDelayMs));
     }
   }
   throw lastErr;
@@ -128,6 +137,21 @@ class SpatialGridCache {
 
   getOrFetch(lat, lng, fetcher) {
     return this.getOrFetchByKey(this.keyFor(lat, lng), fetcher);
+  }
+
+  getIfFresh(key) {
+    const existing = this.store.get(key);
+    if (existing && Date.now() - existing.ts < this.ttlMs) {
+      this.stats.hits += 1;
+      this._touch(key, existing);
+      return existing.value;
+    }
+    return undefined;
+  }
+
+  setByKey(key, value) {
+    this._evictIfNeeded();
+    this.store.set(key, { value, ts: Date.now() });
   }
 
   clear() {

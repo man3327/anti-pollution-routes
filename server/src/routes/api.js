@@ -19,6 +19,12 @@ router.use(apiLimiter);
 const wrap = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch((e) => {
     console.error(e);
+    const upstreamStatus = e.response?.status;
+    if (upstreamStatus === 429) {
+      return res.status(503).json({
+        error: 'Map or air-quality provider is briefly busy. Please wait a few seconds and try again.',
+      });
+    }
     res.status(e.status || 500).json({ error: e.message });
   });
 
